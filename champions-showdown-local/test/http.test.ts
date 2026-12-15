@@ -79,7 +79,7 @@ test('loopback serves a sanitized capture and accepts a deliberate local recomme
   }
 }, 15_000);
 
-test('the default server starts without a team and can inspect an own decision', async () => {
+test('the default server starts without a team and uses its own Showdown preview', async () => {
   const server = spawnCoach([]);
   try {
     const { transport } = await boundCoach(server);
@@ -87,18 +87,17 @@ test('the default server starts without a team and can inspect an own decision',
     const source = { room: 'battle-' + officialFormatId + '-123', tab: officialCapture, capture: officialCapture };
     const hosted = { ...input, source, own: { ...input.own, source } };
     expect(await requestInspection(hosted, transport)).toMatchObject({ status: 'inspected', phase: 'teampreview' });
-    await expect(requestTrainingAdvice(hosted, true, transport)).rejects.toThrow('Showdown Teambuilder');
+    const advice = await requestTrainingAdvice(hosted, true, transport);
+    expect(advice).toMatchObject({ phase: 'teampreview', ownTeamSource: 'showdown-request' });
+    expect(advice.recommendation.protocol).toMatch(/^team [1-6]{4}$/);
   } finally {
     server.kill();
     await server.exited;
   }
 }, 15_000);
 
-test('the Reg M-D catalog yields legal preview and turn-one advice through --opponents for both Basculegion forms', async () => {
-  const folder = await mkdtemp(join(tmpdir(), 'champions-catalog-test-'));
-  const teamPath = join(folder, 'team.txt');
-  await Bun.write(teamPath, Teams.export(fixturesModel.own));
-  const server = spawnCoach(['--official-training', '--team', teamPath, '--opponents', 'catalogs/reg-md-doubles.json']);
+test('the Reg M-D catalog yields legal preview and turn-one advice from the own request for both Basculegion forms', async () => {
+  const server = spawnCoach(['--official-training', '--opponents', 'catalogs/reg-md-doubles.json']);
   try {
     const { transport } = await boundCoach(server);
     const bundled = trainingCatalog();
@@ -116,24 +115,29 @@ test('the Reg M-D catalog yields legal preview and turn-one advice through --opp
       const form = gender === 'M' ? 'Basculegion' : 'Basculegion-F';
       expect(observation.lines).toContain('|poke|p2|' + form + ', L50, ' + gender + '|');
       const advice = await requestTrainingAdvice(observation, true, transport);
-      expect(advice).toMatchObject({ status: 'complete', phase: 'teampreview', compatible: 1, hypothesisSource: 'local-set-catalog' });
+      expect(advice).toMatchObject({ status: 'complete', phase: 'teampreview', compatible: 1,
+        ownTeamSource: 'showdown-request', hypothesisSource: 'local-set-catalog' });
       const choice = advice.recommendation.protocol;
       expect(choice).toMatch(/^team [1-6]{4}$/);
       expect(new Set(choice.slice(5)).size).toBe(4);
       expect(battle.choose(model.side, choice)).toBe(true);
       expect(battle.choose('p2', 'team 1425')).toBe(true);
       const firstTurn = await requestTrainingAdvice(snapshot(battle, model, 2).observation, true, transport);
-      expect(firstTurn).toMatchObject({ status: 'complete', phase: 'move', modelBasis: 'observed-opening' });
+      expect(firstTurn).toMatchObject({ status: 'complete', phase: 'move', modelBasis: 'observed-opening', ownTeamSource: 'showdown-request' });
+      if (index === 0) {
+        const otherRoom = { ...model, source: { ...model.source, room: 'battle-' + officialFormatId + '-902' } };
+        await expect(requestTrainingAdvice(snapshot(battle, otherRoom, 2).observation, true, transport))
+          .rejects.toThrow('bara de fyra valda');
+      }
       expect(battle.choose(model.side, firstTurn.recommendation.protocol)).toBe(true);
     }
   } finally {
     server.kill();
     await server.exited;
-    await rm(folder, { recursive: true, force: true });
   }
 }, 15_000);
 
-test('a later turn can offer a preliminary legal pair when an opponent model fails, but never with a mismatched own set', async () => {
+test('a later turn repairs a missing opponent move without accepting a mismatched own request', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'champions-missing-hypothesis-'));
   const catalogPath = join(folder, 'opponents.json');
   await Bun.write(catalogPath, JSON.stringify({
@@ -156,7 +160,7 @@ test('a later turn can offer a preliminary legal pair when an opponent model fai
     expect(observation.lines.some(line => line.includes('|Dazzling Gleam|'))).toBe(true);
     const packed = Teams.pack(battle.p1.team);
     const advice = await requestTrainingAdvice(observation, true, transport, packed);
-    expect(advice).toMatchObject({ status: 'preliminary', phase: 'move' });
+    expect(advice).toMatchObject({ status: 'complete', phase: 'move', hypothesisSource: 'observed-moves' });
     expect(battle.p1.choose(advice.recommendation.protocol)).toBe(true);
     battle.p1.clearChoice();
     const badOwn = structuredClone(observation);

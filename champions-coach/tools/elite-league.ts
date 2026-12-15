@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -8,7 +9,8 @@ import { smogonTeamPool } from './league-team-pool';
 import { battleSeed, scramble } from './paired-match';
 import type { Game, Job, Position } from './elite-match-worker';
 
-type Request = { position: Position; resolve: (logits: number[]) => void; reject: (error: unknown) => void };
+type Evaluation = { logits: number[]; value: number };
+type Request = { position: Position; resolve: (evaluation: Evaluation) => void; reject: (error: unknown) => void };
 type Tally = { tried: number; complete: number; points: number };
 type State = { generation: number; latest: string; best: string; signature: string; weak: number; plateau: boolean };
 
@@ -32,7 +34,7 @@ async function* lines(source: ReadableStream<Uint8Array>) {
   }
 }
 
-class Scorer {
+export class Scorer {
   private child;
   private replies;
   private pending: Request[] = [];
@@ -41,15 +43,20 @@ class Scorer {
   private failed: unknown;
   private id = 0;
 
-  constructor(python: string, model: string, device: string, threads: string) {
-    this.child = Bun.spawn([python, 'tools/train-elite.py', '-', model, '--score', '--device', device,
-      '--cpu-threads', threads, '--batch', '32'], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' });
+  constructor(python: string, model: string, device: string, threads: string,
+    script = './train-elite.py', private readonly batchSize = 32) {
+    this.child = Bun.spawn([python, fileURLToPath(new URL(script, import.meta.url)), '-', model, '--score', '--device', device,
+      '--cpu-threads', threads, '--batch', String(this.batchSize)], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' });
     this.replies = lines(this.child.stdout);
   }
 
-  score(position: Position) {
+  async score(position: Position) {
+    return (await this.evaluate(position)).logits;
+  }
+
+  evaluate(position: Position) {
     if (this.failed) return Promise.reject(this.failed);
-    return new Promise<number[]>((resolve, reject) => {
+    return new Promise<Evaluation>((resolve, reject) => {
       this.pending.push({ position, resolve, reject });
       if (!this.busy) {
         this.busy = true;
@@ -60,7 +67,7 @@ class Scorer {
 
   private async flush() {
     while (this.pending.length && !this.closing) {
-      const requests = this.pending.splice(0, 32);
+      const requests = this.pending.splice(0, this.batchSize);
       const id = this.id++;
       const deadline = setTimeout(() => this.child.kill(), 60_000);
       try {
@@ -68,9 +75,9 @@ class Scorer {
         await this.child.stdin.flush();
         const response = await this.replies.next();
         if (response.done) throw new Error('Inference process ended: ' + await this.child.exited);
-        const parsed = JSON.parse(response.value) as { id: number; rows: { logits: number[] }[] };
+        const parsed = JSON.parse(response.value) as { id: number; rows: Evaluation[] };
         if (parsed.id !== id || parsed.rows?.length !== requests.length) throw new Error('Mismatched inference batch');
-        requests.forEach((request, i) => request.resolve(parsed.rows[i]!.logits));
+        requests.forEach((request, i) => request.resolve(parsed.rows[i]!));
       } catch (error) {
         this.failed = error;
         for (const request of [...requests, ...this.pending.splice(0)]) request.reject(error);
@@ -126,7 +133,7 @@ async function play(jobs: Job[], priors: SmogonSet[], scorers: Map<string, Score
   }
 }
 
-function holdout(base: string) {
+export function holdout(base: string) {
   let hash = 2166136261;
   for (const symbol of base) hash = Math.imul(hash ^ symbol.charCodeAt(0), 16777619);
   return (hash >>> 0) % 4 === 0;

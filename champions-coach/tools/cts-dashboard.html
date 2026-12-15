@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CTS-dashboard · Lokal</title>
+<style>
+:root{color-scheme:dark;--bg:#101920;--panel:#17252d;--line:#31454a;--text:#ecf4f3;--muted:#aec3c1;--mint:#79e3bc;--blue:#8ebfed;--gold:#ffcf8c;font:16px Inter,system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-variant-numeric:tabular-nums}a{color:inherit}button,select{font:inherit}a:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.top{border-bottom:1px solid var(--line);background:#121e25}.shell{max-width:1392px;margin:auto;padding-inline:clamp(16px,4vw,48px)}
+nav{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:62px;padding-block:10px}nav>a{font-weight:750;text-decoration:none}.navlinks{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.86rem;color:var(--muted)}.navlinks a{text-decoration:none}.navlinks a:hover{color:var(--mint)}
+main{padding-block:32px 38px}.hero,.heading,.meta,.legend{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}.hero{margin-bottom:20px}h1,h2,h3,p,dl{margin:0}h1{font-size:clamp(2rem,4vw,3rem);letter-spacing:-.05em;line-height:1.04}h2{font-size:1.22rem;letter-spacing:-.025em}h3{font-size:1rem}.context,.muted,.note,footer{color:var(--muted)}.context{margin-top:8px}.pill{font-size:.77rem;font-weight:700;color:var(--mint);border:1px solid #426759;background:#20372f;border-radius:20px;padding:5px 10px}.pill[data-state="stale"]{color:var(--gold);background:#3a3127;border-color:#69573e}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}.metrics div,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px}.metrics div{padding:15px 17px}.metrics dt{color:var(--muted);font-size:.8rem}.metrics dd{font-size:clamp(1.45rem,3vw,2rem);font-weight:750;margin:4px 0 0;letter-spacing:-.035em}
+.panel{padding:clamp(14px,2.4vw,23px);min-width:0}.meta,.note,footer{font-size:.8rem}.meta{justify-content:flex-start;column-gap:23px;margin-top:10px}.rail{margin-top:10px}progress{display:block;width:100%;height:7px;appearance:none;border:0;border-radius:8px;overflow:hidden;background:#2c4148;accent-color:var(--mint)}progress::-webkit-progress-bar{background:#2c4148}progress::-webkit-progress-value{background:var(--mint)}progress::-moz-progress-bar{background:var(--mint)}
+.grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:16px;margin-top:16px;align-items:start}.stack{display:grid;gap:16px;min-width:0}.wide{margin-top:16px}.heading{margin-bottom:12px}.legend{justify-content:flex-start;font-size:.8rem;color:var(--muted);margin:8px 0}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--mint)}.dot.blue{background:var(--blue)}
+.openplot{display:grid;gap:8px;margin-top:14px}.openpoint{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(80px,1fr) auto;gap:8px;align-items:center;font-size:.8rem}.openpoint .interval span{height:3px}.openaxis{grid-column:2}.variant{color:var(--muted)}select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;max-width:100%}#history summary{color:var(--text);font-size:1rem;font-weight:650}#history .metrics{margin-top:14px}
+canvas{display:block;width:100%;height:220px}.score{color:var(--mint);font-size:clamp(1.65rem,3vw,2.45rem);font-weight:750;letter-spacing:-.04em}.scoreline{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:9px}
+.note{line-height:1.55}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:middle}thead th{font-size:.73rem;color:var(--muted);font-weight:650}td.num,th.num{text-align:right;white-space:nowrap}tbody tr:last-child>*{border-bottom:0}tbody th{font-weight:600}tbody tr:hover{background:#1d3039}
+details{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}summary{cursor:pointer;color:var(--muted);font-size:.83rem}details[open] summary{margin-bottom:8px}
+.bench th:last-child{width:26%}.bench .plot{min-width:130px}.axis,.interval{position:relative;height:18px}.axis{display:flex;justify-content:space-between;font-size:.66rem;color:var(--muted)}.interval{background:linear-gradient(to right,transparent calc(50% - .5px),#62807c calc(50% - .5px),#62807c calc(50% + .5px),transparent calc(50% + .5px))}.interval span,.interval b{position:absolute;background:var(--mint);top:8px}.interval span{height:2px;min-width:1px}.interval b{width:7px;height:7px;border-radius:50%;transform:translate(-50%,-2.5px)}.bench-note{margin-bottom:12px}.sub{margin-top:12px}code{color:var(--text);overflow-wrap:anywhere}footer{margin-top:17px}
+@media(max-width:850px){.grid{grid-template-columns:1fr}}
+@media(max-width:550px){.metrics{grid-template-columns:repeat(2,1fr)}nav{align-items:flex-start;flex-direction:column;justify-content:center}main{padding-top:23px}.bench th:last-child,.bench td:last-child{display:none}th,td{padding:8px 6px}}
+.model-plot{display:grid;grid-template-columns:48px minmax(0,1fr);margin:22px 0 0;--plot-height:180px}.model-plot:empty{display:none}.model-axis{position:relative;height:var(--plot-height);color:var(--muted);font-size:.72rem}.model-axis span{position:absolute;right:9px;white-space:nowrap;transform:translateY(50%)}.model-columns{display:grid;min-width:0}.model-column{min-width:0;text-align:center}.model-frame{position:relative;height:var(--plot-height);background:repeating-linear-gradient(to top,transparent 0,transparent calc(var(--tick-step,25%) - 1px),var(--line) calc(var(--tick-step,25%) - 1px),var(--line) var(--tick-step,25%));border-bottom:1px solid var(--line);border-top:1px solid var(--line);background-size:100% 100%}.model-label{padding:10px 4px 0;font-size:.78rem;color:var(--muted);overflow-wrap:anywhere}.model-estimate,.model-whisker{position:absolute;left:50%;background:var(--mint)}.model-estimate{width:9px;height:9px;border-radius:50%;transform:translate(-50%,50%)}.model-whisker{width:2px;transform:translateX(-50%);min-height:1px}.model-whisker::before,.model-whisker::after{content:'';position:absolute;left:50%;width:11px;height:2px;background:inherit;transform:translateX(-50%)}.model-whisker::before{top:0}.model-whisker::after{bottom:0}
+.delta-row{display:grid;grid-template-columns:minmax(135px,1fr) 2fr minmax(110px,auto);gap:15px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);font-size:.87rem}
+.delta-row small{display:block;color:var(--muted);margin-top:4px;line-height:1.35}.delta-row .result{text-align:right;font-weight:650}.delta-row .result small{font-weight:400}.delta-row .interval{height:28px}.delta-row span{top:13px}.delta-row b{top:13px}.delta-row.negative .interval>*{background:var(--gold)}.delta-row.neutral .interval>*{background:var(--blue)}.delta-row:last-child{border:0}.delta-row .axis{height:auto}
+#campaignMetrics{margin:18px 0 0}.campaignMeta{line-height:1.7}.campaignMeta strong{color:var(--text)}
+@media(max-width:550px){.delta-row{grid-template-columns:1fr auto;gap:8px}.delta-row .interval{grid-row:2;grid-column:span 2}.delta-head{display:none}.delta-row small{font-size:.73rem}}
+#streams:empty{display:none}#streams article{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+#streams h3{margin:0;font-size:1rem}#streams progress{height:6px;margin:12px 0 8px}#streams p{line-height:1.55}
+#streams b{color:var(--mint);font-size:.92rem;font-variant-numeric:tabular-nums}
+#concurrent article{margin-top:17px;padding-top:16px;border-top:1px solid var(--line)}
+#concurrent h3{font-size:.98rem;font-weight:650}#concurrent progress{height:5px;margin:10px 0 6px}
+#concurrent progress::-webkit-progress-value{background:var(--blue)}#concurrent progress::-moz-progress-bar{background:var(--blue)}
+.caption{font-size:.73rem;color:var(--muted);margin:4px 0 0;display:block;line-height:1.55}.delta-row>div{overflow-wrap:anywhere}
+.hint{background:#121f28;padding:11px 15px;border-radius:8px;line-height:1.5}.heading select{max-width:min(330px,100%)}
+.model-plot{--plot-height:206px}.model-label{line-height:1.45}
+@media(max-width:550px){.metrics div{padding:10px}.metrics dd{font-size:clamp(1rem,4.9vw,1.35rem)}.heading label{min-width:0;max-width:100%}}
+
+#concurrent{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:0 28px}
+#concurrent .note{font-size:.82rem}#campaignMetrics{margin:18px 0 0}#campaignMetrics div{background:#122029}
+#previewInfo{font-size:.85rem;color:var(--muted);overflow-wrap:anywhere}
+#lastSeries{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:12px;margin:17px 0}
+#lastSeries article{background:#122029;border-radius:10px;padding:14px 16px;min-width:0}
+#lastSeries b{display:block;color:var(--text);font-size:clamp(1.35rem,3vw,2rem);line-height:1.55;letter-spacing:-.03em}
+#lastSeries small,.micro{display:block;font-size:.81rem;color:var(--muted);line-height:1.45}
+#lastSeries strong{overflow-wrap:anywhere;font-weight:650;font-size:.89rem}
+#lastSeries b.positive{color:var(--mint)}#lastSeries b.negative{color:var(--gold)}
+#seriesInfo,#seriesLatency{line-height:1.65}#seriesInfo{margin:5px 0}#seriesLatency{margin-bottom:13px}
+#changes .note select,#utveckling .note select{margin-left:5px}
+#changes .heading label,#utveckling .heading label{min-width:0;max-width:100%}
+#deltaPlot .delta-row:not(.delta-head){padding:11px 0;border-top:1px solid var(--line)}
+#deltaPlot .delta-row small{line-height:1.6}#changes details,#validation details{margin-top:16px}
+#validation summary,#changes summary{font-weight:550;font-size:.88rem}
+#changes .heading h2{flex:1 1 270px}.model-plot{padding-bottom:8px}.model-label{word-break:normal}
+#contextNote{padding:10px 0;line-height:1.55}.trend-tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.trend-tools button{border:1px solid var(--line);border-radius:8px;background:#122029;color:var(--text);padding:8px 11px;font:inherit;font-size:.81rem;cursor:pointer}
+.trend-tools button:hover,.trend-tools button[aria-pressed="true"]{color:var(--mint);border-color:#43685d;background:#213830}
+.trend-tools button:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+@media(max-width:680px){
+ #lastSeries{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ #lastSeries article{padding:11px 13px}#lastSeries article:last-child{grid-column:span 2}
+ .heading label.note{width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+ .heading label.note select{max-width:100%;margin-left:0!important;flex:1 0 132px;min-width:0}
+ #previewInfo{white-space:normal}
+}
+</style>
+</head>
+<body>
+<header class="top"><nav class="shell" aria-label="Dashboard"><a href="#oversikt">Pokémon Solver</a><div class="navlinks"><a href="#oversikt">Översikt</a><a href="#utveckling">Utveckling</a><a href="#benchmark">Benchmarks</a></div></nav></header>
+<main class="shell" id="oversikt">
+<div class="hero"><div><h1>Träning och matchtester</h1><p class="context">Lokal · Reg M-D · Slutna lagblad</p></div><div class="pill" id="phase" role="status">Hämtar träningsstatus</div></div>
+<section class="panel" id="overnight" aria-labelledby="overnight-title">
+<div class="heading"><h2 id="overnight-title">CTS-träning</h2><code id="previewInfo">Fryst lagval · block 3092</code></div>
+<div id="trainingTotal" hidden>
+<div class="heading"><strong id="totalCount"></strong><span id="totalDeadline" class="note"></span></div>
+<progress id="totalBar" max="1" value="0" aria-label="Insamlade beslutslägen jämfört med prognosen för hela körningen"></progress>
+<p id="totalNote" class="note sub"></p>
+<hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+<h3 id="currentRound" class="sub"></h3>
+</div>
+<p id="overnightStatus" class="note" role="status">Hämtar nattpassets status…</p>
+<progress id="nightBar" class="rail" max="1" aria-label="Förlopp för nattpassets aktuella fas"></progress>
+<p id="nightDetail" class="note sub"></p>
+<p id="nextTraining" class="note sub" hidden></p>
+<dl class="metrics" id="campaignMetrics" hidden></dl>
+<div id="streams"></div>
+<div id="concurrent"></div>
+<details id="campaignHistory" hidden><summary>Tidigare steg och tidsåtgång</summary>
+<div class="table-wrap"><table><thead><tr><th>Pass</th><th>Fas</th><th class="num">Förlopp</th><th class="num">Tid</th></tr></thead><tbody id="campaignRows"></tbody></table></div></details>
+</section>
+<section class="panel wide" id="changes" hidden>
+<div class="heading"><h2>Förändring mot fryst referens</h2><label class="note">Matchprov <select id="arenaFilter"><option value="">Senaste slutförda</option></select></label></div>
+<p class="note" id="seriesInfo"></p>
+<div id="lastSeries"></div>
+<p class="note" id="seriesLatency"></p>
+<h3 id="deltaTitle">Skillnad i procentenheter · parat 95 % KI</h3>
+<p class="note">Båda modellerna möter samma motståndare på samma spegelpar. Ett intervall som passerar noll lämnar riktningen osäker.</p>
+<div id="deltaPlot" class="sub"></div>
+<p class="note sub">Varje rad gäller sitt eget lagurval och sin egen valregel. Nya lagkombinationer och helt osedda arter redovisas separat.</p>
+</section>
+<section class="panel wide" id="validation" hidden>
+<div class="heading"><h2>Vad nätet lär sig</h2><span class="note">Separat validering · självspel</span></div>
+<p class="note">Lägre KL betyder större likhet med lärarens dragfördelning. Lägre Brier betyder bättre prognos av matchutfallet. Matchpoäng mäts i arenan.</p>
+<details><summary>Träningsmått per modell</summary><div class="table-wrap sub" tabindex="0"><table><thead><tr><th>Modell</th><th class="num">Beslut i träning</th><th class="num">Steg</th><th class="num">Hållna matcher</th><th class="num">KL</th><th class="num">Rätt motdrag</th><th class="num">Brier före / efter kalibrering</th></tr></thead><tbody id="validations"></tbody></table></div></details>
+<details><summary>Så läser du modellnamnen</summary><p class="note sub">Block 3092 och T3 är tidigare referenser. R2 prövar alternativa drag i de äldre näten. V2 är ett eget nät som tränas på lärarens fördelning av lagliga drag. P2 och P3 väljer fyra Pokémon och öppningspar. D3 och D4 får beräknade skadeintervall. A4 lär sig av beslut i modellens egna matcher med en fryst lärare. C5 använder Champions HP-intervall. S6 kombinerar beslut från båda spelarnas perspektiv. E7 läser varje val i förhållande till båda synliga motståndarna. F2 och F3 justerar en extern policy i spel och behöver dess vikter. Max väljer det högst rankade alternativet. T1 samplar ur den lärda fördelningen.</p><p class="note sub">Alla lagblad är slutna. Ett prov mot en lärare mäter hur utfallet förändras mot just den motståndaren. Ett utvecklingsprov kan användas för modellval. Ett slutprov körs efter modellval på nya lag.</p></details>
+</section>
+<section class="panel wide" id="utveckling" aria-labelledby="open-title">
+<div class="heading"><h2 id="open-title">Matchpoäng mot openVGCengine</h2><label class="note">Visa <select id="openFilter"><option value="">Senaste prov mot openVGCengine</option></select></label></div>
+<div class="trend-tools"><button id="samePairs" type="button" aria-pressed="false" hidden>Open T1 · 512 par</button><button id="strongPairs" type="button" aria-pressed="false" hidden>Open max · 512 par</button><button type="button" id="latestProbe" aria-pressed="true">Senaste prov</button></div>
+<p id="contextNote" class="note"></p>
+<p class="note">Punkterna visar modellens matchpoäng. Strecken visar 95 % konfidensintervall.</p>
+<div class="table-wrap" tabindex="0" aria-label="Graf över modellernas matchpoäng"><div id="openPlot" class="model-plot" aria-hidden="true"></div></div>
+<p id="openNote" class="note sub" role="status">Hämtar slutförda test…</p>
+<details id="openDetails" hidden><summary>Exakta matchpoäng och konfidensintervall</summary>
+<div class="table-wrap" tabindex="0" aria-label="Mätpunkter mot openVGCengine"><table><thead><tr><th>Modell</th><th class="num">Spegelpar</th><th class="num">Matchpoäng</th><th class="num">95 % KI</th></tr></thead><tbody id="openValues"></tbody></table></div>
+</details>
+</section>
+<section class="panel wide" id="benchmark" aria-labelledby="bench-title">
+<div class="heading"><h2 id="bench-title">Samlad matchjämförelse</h2>
+<label class="note">Testad variant <select id="comparisonFilter" aria-label="Välj testad variant"><option value="">Alla tester</option></select></label></div>
+<p id="externalStatus" class="note bench-note" role="status"></p>
+<p class="note bench-note">Högst matchpoäng för motståndaren först. Varje rad anger vilken variant som testades.</p>
+<div class="table-wrap" tabindex="0" aria-label="Matchresultat"><table id="matchTable" hidden>
+<thead><tr><th>Motståndare</th><th>Testad variant</th><th class="num">Spegelpar</th><th class="num" aria-sort="descending">Motståndarens poäng</th><th class="num">95 % KI</th></tr></thead><tbody></tbody></table></div>
+</section>
+<details class="panel wide" id="history"><summary>Avslutad grundträning · block 3092</summary>
+<dl class="metrics" id="metrics"></dl>
+<div class="meta"><code id="checkpoint">–</code><span id="timing"></span><span id="stamp"></span></div>
+<p class="note sub" id="evaluation"></p>
+<details><summary>Historiska mätpunkter mot G37 och startmodellen</summary>
+<h3>Frysta G37</h3><div class="table-wrap" tabindex="0" aria-label="Mätpunkter mot G37"><table><thead><tr><th>Minut</th><th>Block</th><th>Matchpoäng</th><th>Spegelpar</th></tr></thead><tbody id="g37"></tbody></table></div>
+<h3 class="sub">Startmodellen</h3><div class="table-wrap" tabindex="0" aria-label="Mätpunkter mot startmodellen"><table><thead><tr><th>Minut</th><th>Matchpoäng</th><th>Matcher</th><th>Avbrott</th></tr></thead><tbody id="trend"></tbody></table></div>
+<p class="note sub" id="budget"></p></details>
+</details>
+<footer>Aktuellt pass läses var femte sekund. Historiska riktmärken uppdateras varje minut. Resultat för pågående slutprov visas först när serien är låst och klar.</footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const num = n => Number.isFinite(n) ? n.toLocaleString('sv-SE') : '–';
+const pct = n => Number.isFinite(n) ? (100*n).toLocaleString('sv-SE',{maximumFractionDigits:2})+' %' : '–';
+const interval = ci => ci?.length === 2 ? ci.map(pct).join(' – ') : '–';
+const stamp = seconds => new Date(seconds*1000).toLocaleString('sv-SE');
+const duration = seconds => (seconds>=3600?Math.floor(seconds/3600)+' h ':'')+Math.floor(seconds%3600/60)+' min '+Math.floor(seconds%60)+' s';
+const date = new Intl.DateTimeFormat('sv-SE',{dateStyle:'short',timeStyle:'short'});
+const statusPill = (id,text,stale=false) => {const node=el(id);node.textContent=text;node.dataset.state=stale?'stale':'ok'};
+async function get(path){
+ const response=await fetch('/api/'+path,{cache:'no-store'});
+ if(!response.ok) throw Error(path);
+ return response.json();
+}
+function poll(path, render, failure, delay){
+ async function refresh(){try{render(await get(path))}catch{failure()}finally{setTimeout(refresh,delay)}}
+ refresh();
+}
+function row(body, values, numeric=[]){
+ const line=body.insertRow();
+ values.forEach((value,i)=>{
+  const cell=i===0?document.createElement('th'):line.insertCell();
+  if(i===0){cell.scope='row';line.append(cell)}
+  if(numeric.includes(i)) cell.className='num';
+  cell.textContent=value;
+ });
+ return line;
+}
+let foundation=[], confirmation=[], external=[], campaignScores=[], campaignActive=false;
+const pp=x=>(x>0?'+':'')+(100*x).toLocaleString('sv-SE',{minimumFractionDigits:2,maximumFractionDigits:2});
+function showChanges(items){
+ const plot=el('deltaPlot');plot.replaceChildren();el('changes').hidden=!items.length;
+ const extent=Math.max(.05,...items.flatMap(d=>d.ci.map(x=>Math.ceil(Math.abs(x)*100)/100)));
+ const position=x=>(50+50*x/extent)+'%';
+ const title=document.createElement('div');title.className='delta-row delta-head';
+ title.innerHTML='<small>Jämförelse</small><div class="axis"><span></span><span>0</span><span></span></div><small style="text-align:right">Skillnad · 95 % KI</small>';
+ title.querySelector('span').textContent=pp(-extent);title.querySelector('span:last-child').textContent=pp(extent);plot.append(title);
+ for(const d of items){
+  const line=document.createElement('div'), label=document.createElement('div'), detail=document.createElement('small');
+  line.className='delta-row '+(d.ci[1]<0?'negative':d.ci[0]>0?'positive':'neutral');
+  label.textContent=d.label+' − '+d.baseline;
+  detail.textContent=(el("arenaFilter").value==="*"||!d.run?d.test+" · ":"")+num(d.complete)+" gemensamma par";label.append(detail);
+  const chart=document.createElement('div'), span=document.createElement('span'), point=document.createElement('b');
+  chart.className='interval';span.style.left=position(d.ci[0]);span.style.width=50*(d.ci[1]-d.ci[0])/extent+'%';point.style.left=position(d.score);
+  chart.append(span,point);
+  const result=document.createElement('div'),range=document.createElement('small');
+  result.className='result';result.textContent=pp(d.score);range.textContent=d.ci.map(pp).join(' till ');result.append(range);
+  line.append(label,chart,result);plot.append(line);
+ }
+}
+let seriesRows=[],deltaRows=[],ladder=[],fixed=[];
+function optionsFor(id,choices){
+ const menu=el(id),before=menu.value;
+ if([...menu.options].slice(1).map(o=>o.value).join('|')===choices.map(r=>r[0]).join('|'))return;
+ while(menu.options.length>1)menu.remove(1);
+ for(const [code,title] of choices)menu.add(new Option(title,code));
+ if(choices.some(r=>r[0]===before))menu.value=before;
+}
+function seriesLabel(v){
+ if(v.contract==='Lock-E7')return 'Låst replikation';
+ return ({dev:'Utvecklingsprov',replication:'Replikation',stress:'Helt nya arter',rosters:'Fasta lag',confirm:'Slutprov',reserve:'Separat slutprov'})[v.stage]||v.stage;
+}
+function renderSeries(){
+ const id=el('arenaFilter').value;
+ const s=seriesRows.find(r=>r.id===id)||(!id?seriesRows[0]:null);
+ const group=id==='*'?deltaRows:(s?deltaRows.filter(r=>r.run===s.id):deltaRows.filter(r=>!r.run));
+ showChanges(group);
+ const root=el('lastSeries');root.replaceChildren();
+ el('seriesInfo').textContent=s?[seriesLabel(s),s.id,s.purpose,s.opponent,s.plan+' / '+s.stage+' · par '+num(s.begin+1)+'–'+num(s.begin+s.attempted)].join(' · '):'Jämförelser på olika lagurval och med olika valregler.';
+ root.style.display=s?'grid':'none';el('seriesLatency').textContent='';
+ if(!s)return;
+ const cards=[[s.label,pct(s.value),'Modellens matchpoäng'],[s.baseline,pct(s.reference),'Referensens matchpoäng'],
+ ['Skillnad i procentenheter',pp(s.score),pct(s.confidence)+' KI · '+s.adjusted.map(pp).join(' till ')]];
+ for(const [i,[name,value,note]] of cards.entries()){
+  const box=document.createElement('article'),title=document.createElement('strong'),n=document.createElement('b'),sub=document.createElement('small');
+  title.textContent=name;n.textContent=value;sub.textContent=note;
+  if(i===2)n.className=s.adjusted[0]>0?'positive':s.adjusted[1]<0?'negative':'';
+  box.append(title,n,sub);root.append(box);
+ }
+ const ms=x=>num(Math.round(x))+' ms';
+ el('seriesLatency').textContent='Gemensamt underlag '+num(s.complete)+' av '+num(s.attempted)+' par · '+s.label+' tog högst '+ms(s.maximum)+' per beslut, p95 '+ms(s.p95)+' · '+num(s.late)+' sena · '+num(s.failures)+' ofullständiga par'+(s.recovered?' · '+num(s.recovered)+' omval efter ny begäran':'')+' · '+duration(s.seconds)+' totalt.';
+ if(s.role==='residual'||s.role==='transfer')el('seriesInfo').textContent+=' · extern bas i spel';
+ if(s.mirrorP95!=null)el('seriesLatency').textContent+=' Motståndaren tog högst '+ms(s.otherMax)+', p95 '+ms(s.mirrorP95)+' · '+num(s.mirrorLate)+' sena · '+num(s.mirrorRetries)+' omval. Inga omspel.';
+ if(s.first!=null)el('seriesLatency').textContent+=' Första råd p95 '+ms(s.first)+' · '+num(s.simulations)+' simulerade grenar.';
+ if(s.modes['estimated-search']||s.modes['policy-reserve'])el('seriesLatency').textContent+=' Verifierad sökning '+num(s.modes['verified-search']||0)+' · uppskattad '+num(s.modes['estimated-search']||0)+' · policyreserv '+num(s.modes['policy-reserve']||0)+'.';
+}
+el('arenaFilter').addEventListener('change',renderSeries);
+el('openFilter').addEventListener('change',renderOpen);
+ el('strongPairs').addEventListener('click',()=>{el('openFilter').value='fixed';renderOpen()});
+ el('samePairs').addEventListener('click',()=>{el('openFilter').value='ladder';renderOpen()});
+ el('latestProbe').addEventListener('click',()=>{el('openFilter').value='';renderOpen()});
+function showCampaign(data){
+ const s=data.current;
+ seriesRows=data.series||[];deltaRows=data.differences;ladder=data.ladder||[];fixed=data.fixed||[];
+ optionsFor('arenaFilter',[...seriesRows.map(r=>[r.id,r.id+' · '+seriesLabel(r)]),['history','Äldre prov'],['*','Alla prov']]);
+ renderSeries();
+ campaignScores=data.scores;
+ renderMatches();renderOpen();
+ if(!s)return;
+ campaignActive=true;
+ el('trainingTotal').hidden=true;el('nextTraining').hidden=true;
+ el('overnight-title').textContent=s.label+' · '+s.phase;
+ el('previewInfo').textContent=s.preview||(s.label.startsWith('R2')?'CTS · fryst lagval 3092':'CTS · '+(s.unit||'lokal körning'));
+ const stale=!s.finished&&!s.paused&&!s.failed&&Date.now()/1000-s.updated>300;
+ statusPill('phase',s.failed?'Avbrutet':s.paused?'Pausat':s.finished?'Steg klart':stale?'Väntar på ny sparning':'Pågår',stale||s.paused||s.failed);
+ const bar=el('nightBar');bar.hidden=false;bar.max=Math.max(s.total,1);bar.value=s.done;
+ const fraction=Math.min(1,s.done/Math.max(1,s.total));
+ el('overnightStatus').textContent=num(s.done)+' av '+num(s.total)+' '+(s.unit||'')+' · '+pct(fraction);
+ const eta=s.seconds&&s.done>=16&&!s.finished&&!s.paused&&!s.failed&&!stale&&fraction<1?' · Beräknad tid kvar i fasen '+duration(s.seconds*(1/fraction-1)):'';
+ el('nightDetail').textContent='Sparat '+stamp(s.updated)+(s.seconds?' · Aktiv tid '+duration(s.seconds):'')+(Math.abs(s.wall-s.seconds)>45?' · Förfluten tid '+duration(s.wall):'')+eta;
+ const metrics=el('campaignMetrics');metrics.replaceChildren();
+ const info=s.metrics??(s.branches!==undefined?[['Källmatcher',s.attempted],['Simulerade grenar',s.branches],['Ändrat urval',s.changed],['Återanvända nätsvar',s.hits]]:[]);
+ metrics.hidden=!info.length;metrics.style.display=info.length?'grid':'none';
+ for(const [name,value] of info){
+  const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+  dt.textContent=name;dd.textContent=typeof value==='number'?num(value):value;box.append(dt,dd);metrics.append(box);
+ }
+ const streams=el('streams');streams.replaceChildren();
+ for(const r of data.streams||[]){
+  if(r.finished===r.shards&&!s.label.startsWith(r.id.split('-')[0]))continue;
+  const box=document.createElement('article'),title=document.createElement('h3'),bar=document.createElement('progress'),note=document.createElement('p');
+  const head=document.createElement('div'),count=document.createElement('b');
+  title.textContent=r.id+' · '+(r.label||'Insamling från båda sidor');
+  head.className='heading';count.textContent=num(r.attempts)+' / '+num(r.target)+' matcher';
+  head.append(title,count);bar.max=r.target;bar.value=r.attempts;bar.setAttribute('aria-label',title.textContent);
+  note.className='note';note.textContent=[pct(r.attempts/r.target)+' insamlat',num(r.finished)+' av '+num(r.shards)+' delar färdigkodade',
+    num(r.matches)+' hela matcher',num(r.attempts-r.matches)+' avbrutna',num(r.decisions)+' beslut',num(r.encoded)+' kodade'].join(' · ');
+  if(r.issues)note.textContent+=' · '+num(r.issues)+' delar med fel';
+  box.append(head,bar,note);streams.append(box);
+ }
+ const parallel=el('concurrent');parallel.replaceChildren();
+ for(const r of data.parallel||[]){
+  const box=document.createElement('article'),title=document.createElement('h3'),bar=document.createElement('progress'),note=document.createElement('p');
+  title.textContent=r.label+' · '+r.phase;
+  bar.max=Math.max(1,r.total);bar.value=r.done;bar.setAttribute('aria-label',title.textContent);
+  const fraction=Math.min(1,r.done/Math.max(1,r.total));
+  note.className='note';note.textContent=num(r.done)+' / '+num(r.total)+' '+(r.unit||'lägen')+' · '+pct(fraction)
+   +(r.seconds&&r.done>=16&&fraction<1?' · cirka '+duration(r.seconds*(1/fraction-1))+' kvar':'')
+   +(r.teachers?' · '+num(r.mapped)+' mappade val':'')+(r.branches?' · '+num(r.branches)+' grenar':'');
+  box.append(title,bar,note);parallel.append(box);
+ }
+ const val=el('validations');val.replaceChildren();
+ const decimal=n=>Number.isFinite(n)?n.toLocaleString('sv-SE',{minimumFractionDigits:3,maximumFractionDigits:3}):'–';
+ for(const r of data.validations||[])row(val,[r.label,num(r.rows),num(r.steps),num(r.games),decimal(r.kl),pct(r.reply),decimal(r.raw)+' / '+decimal(r.calibrated)],[1,2,3,4,5,6]);
+ el('validation').hidden=!val.children.length;
+ const history=el('campaignRows');history.replaceChildren();
+ for(const h of data.history.filter(h=>h.label!==s.label))row(history,[h.label,h.phase,num(h.done)+' / '+num(h.total),h.seconds?duration(h.seconds):'–'],[2,3]);
+ el('campaignHistory').hidden=!history.children.length;
+ el('externalStatus').textContent='Open är openVGCengine 0.3.0 med vikt 61000. Det ursprungliga 3092-provet omfattar 90 omspelade par.';
+}
+const select=el('comparisonFilter');
+select.addEventListener('change',renderMatches);
+function renderMatches(){
+ const all=[...foundation,...confirmation,...campaignScores,...external].filter(r=>Number.isFinite(r.score));
+ const variants=[...new Set(all.map(r=>r.variant))];
+ const selected=select.value;
+ if (variants.join('|')!==Array.from(select.options).slice(1).map(o=>o.value).join('|')){
+  while(select.options.length>1) select.remove(1);
+  variants.forEach(variant=>select.add(new Option(variant,variant)));
+  select.value=variants.includes(selected)?selected:'';
+ }
+ const table=el('matchTable'),body=table.tBodies[0];
+ body.replaceChildren();table.hidden=!all.length;
+ all.filter(r=>!select.value||r.variant===select.value).sort((a,b)=>a.score-b.score).forEach(r=>{
+  const ci=r.ci?.length===2?[1-r.ci[1],1-r.ci[0]]:null;
+  const line=row(body,[r.opponent,r.variant,num(r.complete),pct(1-r.score),interval(ci)],[2,3,4]);
+  line.cells[1].className='variant';
+  if(r.attempted){
+   const detail=document.createElement('small');detail.className='caption';
+   detail.textContent=r.test+' · drag '+(r.temperature===0?'max':'T'+num(r.temperature))+' · lagval '+(r.preview==='B'?'3092':r.preview)+' '+(r.openingTemp===0?'max':'T'+num(r.openingTemp??1))
+    +' · '+num(r.attempted-r.complete)+' ofullständiga · '+num(r.replayed)+' omspel · p95 '+num(Math.round(r.p95))+' ms · '+num(r.late)+' sena';
+   line.cells[1].append(detail);
+  }
+ });
+}
+const runNames={
+ 'CTS dragträning':{id:'3092-P0',order:1},
+ 'CTS nattkörning':{id:'3092-T1',order:2},
+ 'CTS nattkörning 2':{id:'3092-T2',order:3},
+ 'CTS nattkörning 3':{id:'3092-T3',order:4},
+ 'CTS nattkörning stabilisering':{id:'3092-KL1',order:5},
+ 'CTS nattkörning lärare 1':{id:'3092-D1',order:6},
+ 'CTS nattkörning lärare 2':{id:'3092-D2',order:7},
+ 'CTS nattkörning preferenser':{id:'3092-R1',order:8}
+};
+function externalMatch(r){
+ const name=r.model;
+ const [run,arm]=name.split(' · ');
+ if(runNames[run]&&arm){
+  const {id,order}=runNames[run];
+  if(arm.startsWith('Block 3092')){
+   return {...r,opponent:'openVGCengine',variant:'Block 3092 · samma par som '+id,modelId:'3092 ('+id.replace('3092-','')+')',order:order-.1};
+  }
+  if(arm.startsWith('Startmodell 3092-T3-K')){
+   return {...r,opponent:'openVGCengine',variant:'3092-T3-K · samma par som '+id,modelId:'T3-K ('+id.replace('3092-','')+')',order:order-.1};
+  }
+  const role=arm.startsWith('Kontroll')?'C':'K';
+  const modelId=id+'-'+role;
+  return {...r,opponent:'openVGCengine',variant:modelId+' · '+(role==='C'?'Kontroll':'Kandidat'),modelId,order};
+ }
+ if(name.startsWith('Fasdiagnos ·')){
+  return {...r,opponent:'openVGCengine',variant:name};
+ }
+ return {...r,opponent:name,variant:'Block 3092'};
+}
+function renderOpen(){
+ const plot=el('openPlot'), values=el('openValues');
+ plot.replaceChildren();values.replaceChildren();
+ let tested=[...external,...campaignScores].filter(r=>r.opponent.startsWith('openVGCengine')&&
+   !r.variant.startsWith('Fasdiagnos')&&Number.isFinite(r.score)&&r.ci?.length===2);
+ tested.sort((a,b)=>(b.order??0)-(a.order??0)||a.variant.localeCompare(b.variant,'sv-SE'));
+ const runIds=[...new Set(tested.map(r=>r.run).filter(Boolean))];
+ optionsFor('openFilter',[...(fixed.length?[['fixed','Open max · samma 512 par']]:[]),...(ladder.length?[['ladder','Open T1 · samma 512 par']]:[]),...runIds.map(id=>[id,id]),['history','Äldre prov'],['*','Alla prov']]);
+ const run=el('openFilter').value||runIds[0]||'history';
+ el('strongPairs').hidden=!fixed.length;
+ el('strongPairs').setAttribute('aria-pressed',String(run==='fixed'));
+ el('samePairs').hidden=!ladder.length;
+ el('samePairs').setAttribute('aria-pressed',String(run==='ladder'));
+ el('latestProbe').setAttribute('aria-pressed',String(!el('openFilter').value));
+ if(run==='fixed')tested=fixed;
+ else if(run==='ladder')tested=ladder;
+ else if(run!=='*')tested=tested.filter(r=>run==='history'?!r.run:r.run===run);
+ el('contextNote').textContent=run==='fixed'?'Fristående dragpolicyer på samma 512 utvecklingspar med P2 max. Motståndarens vikt 61000 väljer högst rankade lag och sedan högst rankat drag per plats. Intervallen gäller varje modell för sig.':run==='ladder'?'Samma 512 utvecklingspar mot vikt 61000 med lagval och drag vid T1. Först byts dragpolicyn, därefter lagvalet och valregeln. Punkterna kommer från olika körningar och påverkar modellvalet.':tested[0]?.run&&run!=='*'?run+' · '+tested[0].test+' · '+tested[0].opponent+' · varje modell på sina kompletta par':'Olika prov kan ha olika lagurval, lagval och valregler.';
+ el('openDetails').hidden=!tested.length;
+ el('openNote').textContent=tested.length?'':'Inväntar första slutförda testet.';
+ if(!tested.length)return;
+ plot.style.minWidth=(48+tested.length*(tested.some(r=>(r.modelId||'').length>11)?124:92))+'px';
+
+ const highest=Math.max(...tested.map(r=>Math.max(r.score,r.ci[1])));
+ const step=highest<=.2?.05:highest<=.7?.1:.2;
+ const top=Math.min(1,Math.max(4,Math.ceil((highest+.01)/step))*step);
+ const percent=value=>100*value/top+'%';
+ plot.style.setProperty('--tick-step',percent(step));
+ const axis=document.createElement('div'), columns=document.createElement('div');
+ axis.className='model-axis';columns.className='model-columns';
+ columns.style.gridTemplateColumns='repeat('+tested.length+',minmax(0,1fr))';
+ for(let i=0;i<=Math.round(top/step);i++){
+  const tick=document.createElement('span');
+  tick.style.bottom=percent(i*step);tick.textContent=pct(i*step);
+  axis.append(tick);
+ }
+ for(const r of tested){
+  const [low,high]=r.ci;
+  const column=document.createElement('div'), frame=document.createElement('div');
+  const label=document.createElement('div'), estimate=document.createElement('b'), whisker=document.createElement('span');
+  column.className='model-column';frame.className='model-frame';label.className='model-label';
+  column.title=r.variant+' · '+pct(r.score)+' · 95 % KI '+interval(r.ci);
+  label.textContent=r.modelId??r.variant;
+  if(r.attempted){const note=document.createElement('small');note.className='caption';note.textContent=run==='*'?r.run:pct(r.score);label.append(note)}
+  estimate.className='model-estimate';estimate.style.bottom=percent(r.score);
+  whisker.className='model-whisker';whisker.style.bottom=percent(low);whisker.style.height=percent(high-low);
+  frame.append(whisker,estimate);column.append(frame,label);columns.append(column);
+  row(values,[(['fixed','ladder'].includes(run)?r.run+' · ':'')+r.variant,num(r.complete),pct(r.score),interval(r.ci)],[1,2,3]);
+ }
+ plot.append(axis,columns);
+}
+function nightStatus(text,plan,campaign){
+ const note=text.replace(/^CTS nattkörning\s*·?\s*/,'');
+ const active=text.startsWith('CTS nattkörning');
+ el('overnight-title').textContent=campaign==='cts-preferences-10h'?'3092-R1 · Terminala dragpreferenser (10 h)':
+  campaign?.startsWith('cts-teacher-')?'3092-D'+campaign.split('-').at(-1)+' · Policy från openVGCengine':
+  campaign==='cts-stabilization-4h'?'3092-KL1 · Stabilisering (4 h)':
+  plan?'3092-T'+plan.round+' · Terminala dragjämförelser':'CTS-träning';
+ el('overnightStatus').textContent=active?note:'Inväntar ett aktivt CTS-nattpass.';
+ el('externalStatus').textContent=active&&/Kandidat minus kontroll/.test(note)?note:'';
+ const bar=el('nightBar');
+ el('trainingTotal').hidden=!plan;
+ if(plan){
+  const count=plan.finished+plan.provisional;
+  const deadlineFormat=new Intl.DateTimeFormat('sv-SE',{
+   timeZone:'Europe/Stockholm',weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'
+  });
+  el('totalCount').textContent=num(count)+(plan.final?' insamlade totalt':' insamlade · prognos ca '+num(Math.round(plan.forecast/1000)*1000));
+  el('totalDeadline').textContent=plan.final?'Avslutad efter omgång '+num(plan.round):'Måltid '+deadlineFormat.format(new Date(plan.deadline));
+  el('totalNote').textContent=plan.final?'Totalt antal unika beslutslägen för träning och validering.':
+   'Prognosen gäller alla omgångar och omfattar både träning och validering.';
+  el('totalBar').max=plan.final?Math.max(1,count):plan.forecast;el('totalBar').value=count;
+  el('currentRound').textContent='3092-T'+plan.round+(plan.final?' · sluttest':' · aktuell fas');
+ }
+ const collected=note.match(/^(Träningsdata|Valideringsdata)\s*·\s*(\d+) av (\d+) beslutslägen/);
+ const testing=note.match(/(\d+) av (\d+) spegelpar behandlade/);
+ const finished=active&&/Kandidat minus kontroll/.test(note);
+ const failed=active&&/avbröts/.test(note);
+ const paused=active&&/^pausad\b/i.test(note);
+ statusPill('phase',failed?'Nattpass avbrutet':paused?'Nattpass pausat':finished?'Nattpass slutfört':active?'Nattpass pågår':'Inget aktivt nattpass',failed||paused);
+ bar.hidden=!active||failed||paused;
+ if(collected||testing){
+  const [done,total]=(collected?collected.slice(2):testing.slice(1)).map(Number);
+  bar.max=total;bar.value=done;
+  el('nightDetail').textContent=(collected?collected[1]:'Matchtest')+' · '+Math.min(100,100*done/total).toLocaleString('sv-SE',{maximumFractionDigits:1})+' %';
+ }else if(finished){
+  bar.max=1;bar.value=1;el('nightDetail').textContent='Träning och matchtest slutförda';
+ }else{
+  bar.removeAttribute('value');el('nightDetail').textContent='';
+ }
+}
+poll('status', s=>{
+ const metrics=el('metrics');metrics.replaceChildren();
+ for(const [label,value] of [['Slutförda träningsmatcher',s.games],['Träningsbeslut',s.decisions],['Sparade block',s.block],['Avbrutna träningsmatcher',s.attempts-s.games]]){
+  const box=document.createElement('div'), labelNode=document.createElement('dt'), valueNode=document.createElement('dd');
+  labelNode.textContent=label;valueNode.textContent=num(value);box.append(labelNode,valueNode);metrics.append(box);
+ }
+ el('checkpoint').textContent=s.checkpoint;
+ el('timing').textContent='Start '+date.format(s.start*1000)+' · Träning '+duration(s.elapsed)+' av 8 timmar';
+ el('stamp').textContent='Senaste sparning '+stamp(s.updated);
+ el('evaluation').textContent=num(s.complete)+' av '+num(s.planned)+' planerade spegelpar kompletta';
+ foundation=Object.entries(s.result||{}).map(([opponent,r])=>({opponent,variant:'Block 3092',complete:r.complete,score:r.mean,ci:r.interval}));
+ renderMatches();
+},()=>{el('evaluation').textContent='Grundträningens historik är tillfälligt otillgänglig.'},5000);
+poll('confirmation', ({progress:p,result})=>{
+ const complete=p.counts.reduce((sum,n)=>sum+n,0);
+ confirmation=result||complete?[{opponent:'G37',variant:'Block 3092',complete:result?.total??complete,
+  score:result?.score??p.counts.reduce((sum,n,i)=>sum+n*i/4,0)/complete,ci:result?.ci}]:[];
+ renderMatches();
+},()=>{},5000);
+poll('cts2',showCampaign,()=>{if(campaignActive)statusPill('phase','Ny status saknas',true)},5000);
+poll('external', data=>{
+ if(!campaignActive)nightStatus(data.status,data.campaign==='cts-stabilization-4h'||data.campaign==='cts-preferences-10h'||
+  data.campaign?.startsWith('cts-teacher-')?null:data.trainingPlan,data.campaign);
+ const next=el('nextTraining');
+ const queued=data.campaign==='cts-stabilization-4h'&&data.nextTraining?.id&&Date.now()<Date.parse(data.nextTraining.deadline);
+ next.hidden=!queued;
+ if(queued) next.textContent='Köad efter KL1: '+data.nextTraining.id+' · '+data.nextTraining.description;
+ external=data.results.map(externalMatch);
+ renderMatches();renderOpen();
+},()=>{
+ if(campaignActive)return;
+ el('overnightStatus').textContent='Nattpassets status är tillfälligt otillgänglig.';
+ statusPill('phase','Status otillgänglig',true);
+},60000);
+poll('trend', data=>{
+ const g37=data.g37||[], start=(data.points||[]).map(p=>{
+  const count=p.wins+p.draws+p.losses;
+  return {...p,count,score:count?(p.wins+p.draws/2)/count:null};
+ });
+ el('g37').replaceChildren();el('trend').replaceChildren();
+ g37.forEach(p=>row(el('g37'),[p.minute,p.block,p.error?'Avbruten':pct(p.score),p.error?'–':p.complete+'/'+p.attempted]));
+ start.forEach(p=>row(el('trend'),[p.minute,pct(p.score),num(p.count),num(p.aborted)]));
+ el('budget').textContent=num(data.reserved||0)+' av 140 sekunder reserverades för mätningar.';
+},()=>{el('budget').textContent='De historiska mätpunkterna är tillfälligt otillgängliga.'},60000);
+</script>
+</body>
+</html>

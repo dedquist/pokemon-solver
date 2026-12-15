@@ -14,7 +14,7 @@ function health(condition: string) {
   return hp && max && Number(max) >= Number(hp) && Number(max) > 0 ? Number(hp) / Number(max) : null;
 }
 
-function visibleField(state: Observation) {
+export function visibleField(state: Observation) {
   const field = new Map<string, { details: string; ident: string; changedForm?: boolean; uncertainType?: boolean }>();
   for (const row of state.events) {
     const [, event, ident, details] = row.split('|');

@@ -3,8 +3,44 @@ import { Teams } from '../../champions-coach/node_modules/pokemon-showdown/dist/
 import { readBattleTeams } from '../extension/page-context.mjs';
 import { officialFormatId, officialPlayOrigin, readObservation } from '../extension/protocol.mjs';
 import { start } from '../coach';
-import { teamFromSite } from '../training-profile';
+import { opponentMoveEvidence, teamFromRequest, teamFromSite } from '../training-profile';
 import { fixturesModel, snapshot } from './fixtures';
+
+test('opponent evidence attributes each move to its user and excludes called and copied moves', () => {
+  const { observation, expected } = snapshot(start(fixturesModel.own, fixturesModel.hypotheses[0]!.opponent,
+    'p1', [1, 2, 3, 4]), fixturesModel, 1);
+  const state = readObservation(observation, expected);
+  state.events.push('|switch|p2a: Rival|Gholdengo, L50|100/100',
+    '|move|p2a: Rival|Dazzling Gleam|p1a: Ally',
+    '|move|p2a: Rival|Surf|p1a: Ally|[from] move: Metronome',
+    '|-transform|p2a: Rival|p1a: Ally',
+    '|move|p2a: Rival|Earthquake|p1a: Ally',
+    '|switch|p2a: Newcomer|Incineroar, L50|100/100',
+    '|move|p2a: Newcomer|Fake Out|p1a: Ally');
+  expect([...opponentMoveEvidence(state)]).toEqual([
+    ['gholdengo', ['dazzlinggleam']], ['incineroar', ['fakeout']],
+  ]);
+});
+
+test('builds a legal team from the six own preview entries, reproducing their Showdown stats and items', () => {
+  const team = structuredClone(fixturesModel.own);
+  team[0]!.item = 'Life Orb';
+  team[0]!.name = 'Fixture';
+  team[0]!.nature = 'Timid';
+  const foes = fixturesModel.hypotheses[0]!.opponent;
+  const battle = start(team, foes, 'p1', [1, 2, 3, 4]);
+  const { observation, expected } = snapshot(battle, fixturesModel, 1);
+  const state = readObservation(observation, expected);
+  const fitted = teamFromRequest(state);
+  expect(fitted?.[0]).toMatchObject({ name: 'Fixture', item: 'Life Orb' });
+  const replay = start(fitted!, foes, 'p1', [1, 2, 3, 4]);
+  expect(replay.p1.getRequestData().pokemon).toEqual(battle.p1.getRequestData().pokemon);
+  const incomplete = structuredClone(state);
+  delete incomplete.request!.side.pokemon[0].stats.spe;
+  expect(teamFromRequest(incomplete)).toBeNull();
+  incomplete.request!.side.pokemon[0].stats.spe = 999;
+  expect(teamFromRequest(incomplete)).toBeNull();
+});
 
 test('selects the Showdown roster using exact own stats and held items', () => {
   const team = structuredClone(fixturesModel.own);

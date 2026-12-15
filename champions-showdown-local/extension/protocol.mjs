@@ -118,6 +118,11 @@ export function ownRequest(request, side) {
   return result;
 }
 
+function opponentSheets(lines, side) {
+  const prefix = '|showteam|' + (side === 'p1' ? 'p2' : 'p1') + '|';
+  return [...new Set(lines.filter(line => line.startsWith(prefix)).map(line => line.slice(prefix.length)))];
+}
+
 export function readObservation(input, expected) {
   if (input?.version !== version || !['p1', 'p2'].includes(expected?.side) ||
       !same(input.source ?? {}, expected) || input.side !== expected.side) throw new Error('Fel flik, rum, inspelning eller spelarsida');
@@ -127,11 +132,9 @@ export function readObservation(input, expected) {
   if (input.cutoff?.through !== through || input.cutoff?.turn !== turn) throw new Error('Fel tur eller beslutspunkt');
   const visible = publicProtocol(input.lines, through, source.capture === officialCapture);
   const events = visible.filter(line => !line.startsWith('|showteam|'));
-  const opponent = expected.side === 'p1' ? 'p2' : 'p1';
-  const sheetPrefix = '|showteam|' + opponent + '|';
-  const sheets = [...new Set(visible.filter(line => line.startsWith(sheetPrefix)))];
+  const sheets = opponentSheets(visible, expected.side);
   if (sheets.length > 1) throw new Error('Motstridiga öppna lagblad i matchloggen');
-  const opponentSheet = sheets[0]?.slice(sheetPrefix.length) ?? null;
+  const opponentSheet = sheets[0] ?? null;
   const turns = events.filter(line => line.startsWith('|turn|')).map(line => Number(line.slice(6)));
   if (turns.some((value, index) => value !== index + 1) || (turns.at(-1) ?? 0) !== turn ||
       !events.includes('|tier|' + format) || !events.includes('|gametype|doubles') ||
@@ -149,6 +152,14 @@ export function readObservation(input, expected) {
   }
   return { version, source, side: expected.side, cutoff: { turn, through, requestId: request ? entry.requestId : null },
     events, request, opponentSheet };
+}
+
+export function opponentSheetStatus(lines, side) {
+  if (!lines || !['p1', 'p2'].includes(side)) return '';
+  const sheets = opponentSheets(publicProtocol(lines, lines.length, true), side);
+  const count = sheets.length === 1 ? sheets[0].split(']').length : 0;
+  return count === 6 ? 'Motståndarens öppna lagblad mottaget · 6 Pokémon' :
+    count ? 'Ofullständigt öppet lagblad · ' + count + ' Pokémon' : 'Motståndarens öppna lagblad har ännu inte mottagits.';
 }
 
 export function captureAddress(url, kind = 'saved') {

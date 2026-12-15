@@ -1,8 +1,9 @@
-import { decisionKey, matchKey, MotorUnavailable } from './transport.mjs';
+import { autoplayReady, decisionKey, matchKey, MotorUnavailable } from './transport.mjs';
 
 export const trainingTimeoutMs = 30_000;
 
 const stages = {
+  ranking: 'Rankar drag med ligans nät',
   preparing: 'Läser matchläget',
   connecting: 'Ansluter till den lokala motorn',
   reconstructing: 'Återskapar matchläget',
@@ -63,7 +64,7 @@ function knownTargets(protocol, input) {
   });
 }
 
-export function trainingSession({ read, requestAdvice, write, render }) {
+export function trainingSession({ read, requestAdvice, write, render, saveMatch }) {
   let session;
   const isRunning = () => Boolean(session?.visible && session.running);
   const update = () => render({ running: isRunning(),
@@ -104,7 +105,7 @@ export function trainingSession({ read, requestAdvice, write, render }) {
       resetTimeout();
     };
     resetTimeout();
-    if (!state.retry) write('');
+    if (!state.retry) write(state.autoplay ? 'Väntar på slutresultatet från motorn.' : '');
     update();
     try {
       const capture = await read();
@@ -131,7 +132,7 @@ export function trainingSession({ read, requestAdvice, write, render }) {
         sent = true;
         setStatus({ stage: 'connecting' });
         return true;
-      }, { activity, status: setStatus, finalOnly: state.autoplay, progress: advice => present(advice, true) });
+      }, { activity, status: setStatus, finalOnly: state.autoplay, structuredSession: state.structuredSession, progress: advice => present(advice, true) });
       await present(report, false);
       if (current()) {
         if (sent) state.sentThrough = marker.requestId;
@@ -139,7 +140,7 @@ export function trainingSession({ read, requestAdvice, write, render }) {
           state.playedThrough = marker.requestId;
           const submitted = await capture.submit(report.recommendation.protocol, () => current() && !pending.signal.aborted);
           if (current() && submitted) {
-            state.submission = { requestId: marker.requestId, logThrough: submitted.logThrough, advice: state.last.advice };
+            state.submission = { requestId: marker.requestId, logThrough: submitted.logThrough, advice: state.last.advice, token: report.trainingToken };
             write('Valet lämnat. Väntar på att Showdown går vidare.\n' + state.last.advice);
           }
           else if (current()) write('Valet skickades inte. Showdown-beslutet eller matchtypen kunde inte verifieras.');
@@ -198,7 +199,17 @@ export function trainingSession({ read, requestAdvice, write, render }) {
       write('Rådgivning återupptagen för samma match.');
       update();
     }
+    const submitted = state.submission;
+    if (submitted && marker.requestId > submitted.requestId) {
+      if (state.structuredSession && submitted.token && !(marker.choiceErrorAt >= submitted.logThrough)) state.accepted.push(submitted.token);
+      state.submission = undefined;
+    }
     if (marker.unavailable === 'ended') {
+      if (state.running && state.structuredSession && state.accepted.length && Number.isFinite(marker.outcome)) {
+        const record = { session: state.structuredSession, room: state.playback.room, side: state.playback.side,
+          outcome: marker.outcome, accepted: state.accepted };
+        void saveMatch?.(record).catch(error => { if (session === state) write(error.message); });
+      }
       state.running = false;
       retire();
       write(message);
@@ -213,8 +224,8 @@ export function trainingSession({ read, requestAdvice, write, render }) {
       update();
       return;
     }
-    const submitted = state.submission;
-    if (submitted && marker.requestId === submitted.requestId && marker.choiceErrorAt >= submitted.logThrough) {
+    if (submitted && marker.requestId === submitted.requestId && (marker.choiceErrorAt >= submitted.logThrough ||
+        (state.structuredSession && decisionKey(marker)))) {
       state.submission = undefined;
       state.running = false;
       retire();
@@ -227,7 +238,7 @@ export function trainingSession({ read, requestAdvice, write, render }) {
       retire();
       state.key = key;
       state.blocked = undefined;
-      if (submitted && marker.requestId > submitted.requestId) state.submission = undefined;
+
       const waiting = state.submission && ['choice', 'request', 'catchup'].includes(marker.unavailable);
       write(key ? 'Nytt beslut.' : waiting ?
         'Valet lämnat. Väntar på att Showdown går vidare.\n' + state.submission.advice : message);
@@ -255,17 +266,22 @@ export function trainingSession({ read, requestAdvice, write, render }) {
     get running() { return isRunning(); },
     get playback() { return isRunning() && session.autoplay ? session.playback : null; },
     owns(tabId) { return session?.tabId === tabId; },
-    start(marker, team, autoplay = false) {
-      if (!decisionKey(marker) || isRunning() || (autoplay && !marker.autoplayEligible)) return;
+    start(marker, team, autoplay = false, structured = false) {
+      if (autoplay ? !autoplayReady(marker) || (isRunning() && session.autoplay) : !decisionKey(marker) || isRunning()) return;
       const scope = matchKey(marker);
+      retire();
       if (session?.scope !== scope) session = { scope, tabId: marker.tabId, sentThrough: -1 };
       session.running = true;
       session.visible = true;
+      session.key = decisionKey(marker);
       session.blocked = undefined;
       session.team = team;
       if (session.autoplay !== autoplay) session.sentThrough = session.playedThrough ?? -1;
       session.autoplay = autoplay;
-      session.playback = { tabId: marker.tabId, documentId: marker.documentId, room: marker.room, side: marker.side };
+      session.structuredSession = autoplay && structured ? crypto.randomUUID() : undefined;
+      session.accepted = [];
+      session.playback = { tabId: marker.tabId, documentId: marker.documentId, room: marker.room, side: marker.side,
+        ...(session.structuredSession ? { structured: true } : {}) };
       write(autoplay ? 'Automatspel aktivt.' : 'Rådgivning aktiv. Väntar på ett verifierat beslut.');
       update();
       void observe(marker, '');

@@ -1,5 +1,7 @@
 :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
 body { margin: 0; padding: 18px; }
+#policy-model { display:block; width:100%; margin:5px 0; padding:6px; font:inherit; }
+#model-rating { font-size:12px; line-height:1.55; margin:4px 0 12px; white-space:pre-line; font-variant-numeric:tabular-nums; }
 h1 { font-size: 20px; margin: 0 0 12px; }
 #previous { margin-top: 18px; border-top: 1px solid GrayText; }
 #previous h2 { font-size: 14px; }
