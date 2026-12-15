@@ -35,15 +35,21 @@ export async function requestTrainingAdvice(input, confirmed, fetcher = fetch, s
   if (confirmed !== true || input?.source?.capture !== officialCapture) {
     throw new Error('Bekräfta träning med införstådd motståndare från en officiell matchflik.');
   }
-  return postObservation('/training', input, fetcher, true, savedTeam, siteTeams, updates);
+  const report = await postObservation('/training', input, fetcher, true, savedTeam, siteTeams, updates);
+  if (report.observedPolicyAvailable === 'yes' && updates?.neural && !updates.structuredSession && !report.analysisOnly && !report.recommendation &&
+      ['unmatched', 'incomplete'].includes(report.status) && input.cutoff.turn > 0) {
+    return postObservation('/training', input, fetcher, true, savedTeam, siteTeams, { ...updates, observedOnly: true });
+  }
+  return report;
 }
 
 async function postObservation(path, input, fetcher, trainingConfirmed, savedTeam, siteTeams, updates) {
   const expected = { room: input?.source?.room, tab: input?.source?.tab, capture: input?.source?.capture,
     side: input?.side, turn: input?.cutoff?.turn, through: input?.cutoff?.through, requestId: input?.own?.requestId };
   const observation = wireObservation(input, expected);
-  const evaluation = updates?.structuredSession ? 'structured' : updates?.neural ? 'neural' : undefined;
+  const evaluation = updates?.observedOnly ? 'observed-policy' : updates?.structuredSession ? 'structured' : updates?.neural ? 'neural' : undefined;
   const body = JSON.stringify({ expected, observation, trainingConfirmed, savedTeam, siteTeams, evaluation,
+    policy: updates?.policy || undefined, recordTraining: updates?.recordTraining,
     session: updates?.structuredSession });
   let response;
   try {
@@ -114,14 +120,14 @@ export async function saveTrainingMatch(record, fetcher = fetch) {
 
 const officialClient = { origin: officialPlayOrigin, formatId: officialFormatId, tiers: officialTiers };
 
-export async function activeDecisionStatus(tabs, scripting, hosted, playback) {
+export async function activeDecisionStatus(tabs, scripting, hosted, playback, botAccount) {
   const [tab] = await tabs.query({ active: true, currentWindow: true });
   if (!tab?.url || !(hosted ? new URL(tab.url).origin === officialPlayOrigin :
       /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//.test(tab.url))) return null;
   const bot = hosted && playback?.tabId === tab.id ? playback : null;
   const [frame] = await scripting.executeScript({
     target: bot ? { tabId: tab.id, documentIds: [bot.documentId] } : { tabId: tab.id }, world: 'MAIN',
-    func: readStandardClient, args: [[], hosted ? officialClient : null, true, null, bot] });
+    func: readStandardClient, args: [[], hosted ? { ...officialClient, botAccount } : null, true, null, bot] });
   const [current] = await tabs.query({ active: true, currentWindow: true });
   if (current?.id !== tab.id || current.url !== tab.url || !frame?.documentId || !frame.result) return null;
   return { ...frame.result, tabId: tab.id, documentId: frame.documentId };
@@ -138,7 +144,12 @@ export function matchKey(status) {
   return JSON.stringify([status.tabId, status.documentId, status.room, status.side]);
 }
 
-export async function activeStandardClient(tabs, scripting, hosted = false, playback) {
+export function autoplayReady(status) {
+  return Boolean(matchKey(status) && status.autoplayEligible &&
+    (!status.unavailable || ['ots', 'request', 'choice', 'catchup'].includes(status.unavailable)));
+}
+
+export async function activeStandardClient(tabs, scripting, hosted = false, playback, botAccount) {
   const [tab] = await tabs.query({ active: true, currentWindow: true });
   const eligible = url => {
     if (!url) return false;
@@ -154,12 +165,12 @@ export async function activeStandardClient(tabs, scripting, hosted = false, play
   }
   if (!tab?.id || !eligible(tab.url)) throw new Error('Välj ett matchrum i den lokalt körda Showdown-klienten');
   const bot = hosted && playback?.tabId === tab.id ? playback : null;
+  const official = hosted ? { ...officialClient, botAccount } : null;
   async function read() {
     const [current] = await tabs.query({ active: true, currentWindow: true });
     if (current?.id !== tab.id || !eligible(current.url) || current.url !== tab.url) {
       throw new Error('Showdown-fliken ändrades under analysen');
     }
-    const official = hosted ? officialClient : null;
     const [frame] = await scripting.executeScript({
       target: bot ? { tabId: tab.id, documentIds: [bot.documentId] } : { tabId: tab.id }, world: 'MAIN',
       func: readStandardClient, args: [publicCommands, official, false, null, bot] });
@@ -199,7 +210,7 @@ export async function activeStandardClient(tabs, scripting, hosted = false, play
     const [active] = await tabs.query({ active: true, currentWindow: true });
     if (active?.id !== tab.id || active.url !== tab.url || !authorize()) return false;
     const [frame] = await scripting.executeScript({ target: { tabId: tab.id, documentIds: [opened.documentId] }, world: 'MAIN',
-      func: readStandardClient, args: [publicCommands, officialClient, false, { snapshot: opened.snapshot, protocol }, bot] });
+      func: readStandardClient, args: [publicCommands, official, false, { snapshot: opened.snapshot, protocol }, bot] });
     return frame?.documentId === opened.documentId && frame.result?.submitted === true ? frame.result : null;
   } : undefined;
   return { input, key, tabId: tab.id, documentId: opened.documentId, submit, verify: async () => {

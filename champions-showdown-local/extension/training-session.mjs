@@ -1,4 +1,4 @@
-import { decisionKey, matchKey, MotorUnavailable } from './transport.mjs';
+import { autoplayReady, decisionKey, matchKey, MotorUnavailable } from './transport.mjs';
 
 export const trainingTimeoutMs = 30_000;
 
@@ -105,7 +105,7 @@ export function trainingSession({ read, requestAdvice, write, render, saveMatch 
       resetTimeout();
     };
     resetTimeout();
-    if (!state.retry) write('');
+    if (!state.retry) write(state.autoplay ? 'Väntar på slutresultatet från motorn.' : '');
     update();
     try {
       const capture = await read();
@@ -267,11 +267,13 @@ export function trainingSession({ read, requestAdvice, write, render, saveMatch 
     get playback() { return isRunning() && session.autoplay ? session.playback : null; },
     owns(tabId) { return session?.tabId === tabId; },
     start(marker, team, autoplay = false, structured = false) {
-      if (!decisionKey(marker) || isRunning() || (autoplay && !marker.autoplayEligible)) return;
+      if (autoplay ? !autoplayReady(marker) || (isRunning() && session.autoplay) : !decisionKey(marker) || isRunning()) return;
       const scope = matchKey(marker);
+      retire();
       if (session?.scope !== scope) session = { scope, tabId: marker.tabId, sentThrough: -1 };
       session.running = true;
       session.visible = true;
+      session.key = decisionKey(marker);
       session.blocked = undefined;
       session.team = team;
       if (session.autoplay !== autoplay) session.sentThrough = session.playedThrough ?? -1;

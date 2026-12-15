@@ -1,5 +1,7 @@
 import { Teams } from '../champions-coach/node_modules/pokemon-showdown/dist/sim/teams.js';
 import { TeamValidator } from '../champions-coach/node_modules/pokemon-showdown/dist/sim/team-validator.js';
+import { Battle } from '../champions-coach/node_modules/pokemon-showdown/dist/sim/battle.js';
+import { Dex } from '../champions-coach/node_modules/pokemon-showdown/dist/sim/dex.js';
 import pool from '../champions-coach/examples/self-play-pool.json';
 import bundledCatalog from './catalogs/reg-md-doubles.json';
 import { preferObserved } from '../champions-coach/src/observed-sets';
@@ -12,6 +14,7 @@ type WeightedSet = Set & { weight: number };
 export class MissingOpponentHypotheses extends Error {}
 const id = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
 const validator = new TeamValidator(formatid);
+const dex = Dex.forFormat(formatid);
 function complete(set: Omit<Set, 'moves'> & { moves: string[] }): set is Set {
   return typeof set?.species === 'string' && typeof set.item === 'string' &&
     typeof set.ability === 'string' && Boolean(set.ability) &&
@@ -33,6 +36,73 @@ function previewRoster(state: Observation, side: Model['side']) {
   return state.events.flatMap(line => {
     const [, event, player, details] = line.split('|');
     return event === 'poke' && player === side && details ? [details.split(',')[0]!] : [];
+  });
+}
+
+const statNames = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'] as const;
+type BattleSet = Parameters<Battle['statModify']>[1];
+
+export function teamFromRequest(state: Observation): Set[] | null {
+  const request = state.request;
+  const roster = previewRoster(state, state.side);
+  if (request?.mode !== 'teampreview' || request.side.pokemon.length !== 6 || roster.length !== 6) return null;
+  const calculator = new Battle({ formatid, seed: [1, 2, 3, 4] });
+  const own: Set[] = [];
+  for (const [index, mon] of request.side.pokemon.entries()) {
+    const [name, ...details] = mon.details?.split(', ') ?? [];
+    if (!name || id(name) !== id(roster[index]!) ||
+        typeof mon.item !== 'string' || typeof mon.baseAbility !== 'string' || !mon.baseAbility ||
+        !Array.isArray(mon.moves) || mon.moves.length !== 4) return null;
+    const species = calculator.dex.species.get(name);
+    if (!species.exists) return null;
+    const hp = Number(/^(\d+)\/\1$/.exec(mon.condition)?.[1]);
+    const stats = { ...mon.stats, hp };
+    if (!statNames.every(stat => Number.isSafeInteger(stats[stat]) && stats[stat] > 0)) return null;
+    const gender = details.find((detail): detail is 'M' | 'F' => detail === 'M' || detail === 'F');
+    const set: BattleSet = {
+      name: mon.ident.slice(4), species: species.name,
+      item: calculator.dex.items.get(mon.item).name, ability: calculator.dex.abilities.get(mon.baseAbility).name,
+      moves: mon.moves.map(move => calculator.dex.moves.get(move).name),
+      level: 50, gender: gender ?? species.gender ?? '', nature: 'Hardy',
+      evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+      ivs: { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 },
+      happiness: 255, pokeball: 'pokeball', teraType: species.types[0]!,
+    };
+    if ((mon.item && !set.item) || !set.ability || set.moves.some(move => !move)) return null;
+    // Enumerate spreads with Showdown's own stat calculation. Choose a legal
+    // equivalent when rounding or a different nature leaves the stats unchanged.
+    let fitted: Set | undefined;
+    for (const nature of calculator.dex.natures.all()) {
+      set.nature = nature.name;
+      const matches = statNames.every(stat => {
+        for (let points = 0; points <= 32; points++) {
+          set.evs[stat] = points;
+          if (calculator.statModify(species.baseStats, set, stat) === stats[stat]) return true;
+        }
+        return false;
+      });
+      if (!matches || validator.validateSet(structuredClone(set), {})?.length) continue;
+      const { species: name, item, ability, moves, level, nature: chosenNature, evs, ivs, gender } = set;
+      fitted = { name: set.name, species: name, item, ability, moves: moves as Set['moves'], level,
+        nature: chosenNature, evs: { ...evs }, ivs, ...(gender ? { gender } : {}) };
+      break;
+    }
+    if (!fitted) return null;
+    own.push(fitted);
+  }
+  if (validator.validateTeam(structuredClone(own))?.length) return null;
+  const checked = start(own, own, state.side, [1, 2, 3, 4])[state.side].getRequestData().pokemon;
+  return ownRequestMatches(request.side.pokemon, checked) ? own : null;
+}
+
+function ownRequestMatches(observed: NonNullable<Observation['request']>['side']['pokemon'],
+  checked: ReturnType<Battle['p1']['getRequestData']>['pokemon']) {
+  return observed.every((mon, index) => {
+    const expected = checked[index]!;
+    return mon.details === expected.details && mon.condition === expected.condition &&
+      id(mon.item) === id(expected.item) && id(mon.baseAbility) === id(expected.baseAbility) &&
+      mon.moves.map(id).join(',') === expected.moves.map(id).join(',') &&
+      statNames.slice(1).every(stat => stat !== 'hp' && mon.stats[stat] === expected.stats[stat]);
   });
 }
 
@@ -93,6 +163,75 @@ function sheetVariants(sheet: Set, candidates: WeightedSet[]): WeightedSet[] {
     evs: candidates[0]?.evs ?? {}, weight: 1 }];
 }
 
+export function opponentMoveEvidence(state: Observation) {
+  const foe = other(state.side);
+  const roster = new Set(previewRoster(state, foe).map(id));
+  type Stint = { actor: string; species: string; moves: globalThis.Set<string>; transformed?: boolean };
+  // Keep the moves with this stint until an Illusion reveal can identify their user.
+  const stints: Stint[] = [];
+  const active = new Map<string, Stint>();
+  for (const line of state.events) {
+    const [, event, actor, value, ...tags] = line.split('|');
+    const slot = actor?.slice(0, 3) ?? '';
+    if (event === 'swap') {
+      active.clear();
+      continue;
+    }
+    if ((slot !== foe + 'a' && slot !== foe + 'b') || actor?.[3] !== ':' || !value) continue;
+    if (['switch', 'drag', 'replace'].includes(event!)) {
+      const form = dex.species.get(value.split(',')[0]!);
+      const species = roster.has(form.id) ? form.id : form.isMega && roster.has(id(form.baseSpecies)) ? id(form.baseSpecies) : '';
+      const earlier = active.get(slot);
+      if (event === 'replace' && earlier) {
+        earlier.species = species;
+        earlier.actor = actor;
+      } else {
+        const stint = { actor, species, moves: new Set<string>() };
+        active.set(slot, stint);
+        stints.push(stint);
+      }
+      continue;
+    }
+    const stint = active.get(slot);
+    if (!stint || stint.actor !== actor) continue;
+    if (event === '-transform' || event === '-start' && ['mimic', 'movemimic'].includes(id(value))) stint.transformed = true;
+    if (event !== 'move' || stint.transformed || tags.some(tag => tag.startsWith('[from]'))) continue;
+    const move = dex.moves.get(value);
+    if (move.exists && !['struggle', 'recharge'].includes(move.id)) stint.moves.add(move.id);
+  }
+  const moves = new Map<string, string[]>();
+  for (const { species, moves: observed } of stints) {
+    if (species && observed.size) moves.set(species, [...new Set([...(moves.get(species) ?? []), ...observed])].sort());
+  }
+  return new Map([...moves].sort(([a], [b]) => a.localeCompare(b)));
+}
+
+function moveVariants(candidates: WeightedSet[], observed: readonly string[]): WeightedSet[] {
+  if (!observed.length) return candidates;
+  const exact = candidates.filter(set => observed.every(move => set.moves.some(name => id(name) === move)));
+  if (exact.length || observed.length > 4) return exact;
+  // Keep complete legal sets. Replace an unobserved move before dropping any
+  // observed evidence, and retain alternatives for the other move slots.
+  const patched: WeightedSet[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const retained = candidate.moves.filter(move => !observed.includes(id(move)));
+    const required = observed.map(move => dex.moves.get(move).name);
+    for (let mask = (1 << retained.length) - 1; mask >= 0; mask--) {
+      const unknown = retained.filter((_, index) => mask & (1 << index));
+      if (unknown.length + required.length !== 4) continue;
+      const moves = [...required, ...unknown] as Set['moves'];
+      const set = { ...candidate, moves };
+      const key = JSON.stringify(set);
+      if (seen.has(key) || validator.validateSet(structuredClone(set), {})?.length) continue;
+      seen.add(key);
+      patched.push(set);
+      if (patched.length === 12) return patched;
+    }
+  }
+  return patched;
+}
+
 export function trainingCatalog(input?: { format: string; opponentSets: CatalogSet[] }, observed: CatalogSet[] = []) {
   if (input && (input.format !== format || !Array.isArray(input.opponentSets))) {
     throw new Error('Använd en Reg M-D-katalog från champions-coach import:sets.');
@@ -114,7 +253,8 @@ export function trainingCatalog(input?: { format: string; opponentSets: CatalogS
   return bySpecies;
 }
 
-export function trainingModel(own: Set[], catalog: ReturnType<typeof trainingCatalog>, state: Observation): Model {
+export function trainingModel(own: Set[], catalog: ReturnType<typeof trainingCatalog>, state: Observation,
+  observed = opponentMoveEvidence(state)): Model {
   const ownPreview = previewRoster(state, state.side);
   if (ownPreview.length !== 6 || ownPreview.some((name, index) => id(name) !== id(own[index]!.species))) {
     throw new Error('Det importerade laget måste matcha dina sex Pokémon och deras ordning i lagförhandsvisningen.');
@@ -134,7 +274,9 @@ export function trainingModel(own: Set[], catalog: ReturnType<typeof trainingCat
   for (const name of foePreview) {
     const knownSets = catalog.get(id(name)) ?? [];
     const publicSet = bySpecies.get(id(name));
-    const variants = (publicSet ? sheetVariants(publicSet, knownSets) : knownSets).slice(0, 12);
+    const variants = (publicSet ? sheetVariants(publicSet, knownSets) : moveVariants(knownSets, observed.get(id(name)) ?? [])).slice(0, 12);
+    if (!variants.length) throw new MissingOpponentHypotheses(
+      'Inget lagligt set för ' + name + ' innehåller de verifierade dragen i matchloggen.');
     candidates = candidates.flatMap(({ opponent, weight }) => variants
       .filter(set => !set.item || !opponent.some(mon => id(mon.item ?? '') === id(set.item!)))
       .map(set => ({ opponent: [...opponent, set], weight: weight * set.weight })))

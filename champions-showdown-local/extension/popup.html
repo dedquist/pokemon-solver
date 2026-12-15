@@ -14,8 +14,21 @@
     <p>Experimentell rådgivning för orankad träning med införstådd motståndare.</p>
     <label id="team-choice" hidden>Sparat lag <select id="saved-team"></select></label>
     <label><input id="skip-animations" type="checkbox"> Hoppa över animationer med boten</label>
-    <button id="autoplay" type="button" title="Aktivera bara på botens sida i en orankad direktutmaning där båda känner till boten." disabled>Spela som bot</button>
-    <label><input id="structured-bot" type="checkbox"> Använd ligans nät och spara matchdata för träning</label>
+    <button id="autoplay" type="button" disabled>Spela som bot</button>
+    <details>
+      <summary>Registrerat botkonto för ladder</summary>
+      <form id="bot-account-form">
+        <label for="bot-account">Showdown-namn på ditt registrerade botkonto</label>
+        <input id="bot-account" type="text" maxlength="24" autocomplete="off" spellcheck="false">
+        <button type="submit">Spara</button>
+        <span id="bot-account-status" role="status"></span>
+      </form>
+      <p>Kontot måste vara godkänt av Showdown. Lämna namnet tomt för att ta bort inställningen.</p>
+    </details>
+    <label for="policy-model">Modell</label>
+      <select id="policy-model" aria-describedby="model-rating"><option value="">Automatiskt</option></select>
+      <div id="model-rating" role="status"></div>
+      <label id="training-record"><input id="structured-bot" type="checkbox"> Spara matchdata för ligans träning</label>
     <button id="solve" disabled>Lös</button>
   </section>
   <form id="from-file" hidden>
@@ -29,6 +42,7 @@
     <p id="analysis-detail"></p>
   </section>
   <pre id="result" role="status" aria-live="polite"></pre>
+  <p id="opponent-sheet" hidden></p>
   <details id="own-roster" hidden>
     <summary>Mitt lag · värden från Showdown</summary>
     <pre id="own-roster-stats"></pre>

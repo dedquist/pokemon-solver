@@ -170,7 +170,10 @@ test('automatic play only submits a final simulated decision and drops replaced 
   });
   const result = (requestId: number, status: string) => ({ status, phase: 'move', cutoff: { requestId, turn: 1 },
     recommendation: { protocol: 'move 2, move 4' } });
-  session.start(marker, '', true);
+  session.start({ ...marker, unavailable: 'ots' }, '', true);
+  expect(session.running).toBe(true);
+  expect(jobs.size).toBe(0);
+  await session.observe(marker, '');
   await Bun.sleep(0);
   await jobs.get(2)!.progress(result(2, 'complete'));
   expect(commands).toEqual([]);

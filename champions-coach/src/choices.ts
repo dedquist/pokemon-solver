@@ -8,7 +8,7 @@ type SlotChoice = Choice & { setsTailwind?: boolean };
 
 type RequestedMove = { id: string; move: string; target: string; disabled?: boolean | string };
 
-export function enumerateChoices(battle: Battle, player: Player, allowMega = false, allowSwitch = false): Choice[] {
+export function enumerateChoices(battle: Battle, player: Player, allowMega = false, allowSwitch = false, allowTera = false): Choice[] {
   const side = battle[player];
   if (side.requestState !== 'move') throw new Error('Expected a Showdown move request for ' + player);
   const foe = battle[otherSide(player)];
@@ -55,9 +55,11 @@ export function enumerateChoices(battle: Battle, player: Player, allowMega = fal
     if (!legal.length && (pokemon.getLockedMove() || !moves.some(move => !move.disabled))) {
       return [{ id: 'Forced move in slot ' + (slot + 1), protocol: 'default', weight: 1 }];
     }
-    if (allowMega && request.canMegaEvo) {
+    const gimmick = allowMega && request.canMegaEvo ? 'mega' : allowTera && request.canTerastallize ? 'terastallize' : '';
+    if (gimmick) {
       return [...legal, ...legal.filter(choice => choice.protocol.startsWith('move '))
-        .map(choice => ({ ...choice, id: choice.id + ' (Mega)', protocol: choice.protocol + ' mega' }))];
+        .map(choice => ({ ...choice, id: choice.id + (gimmick === 'mega' ? ' (Mega)' : ' (Tera)'),
+          protocol: choice.protocol + ' ' + gimmick }))];
     }
     return legal;
   });

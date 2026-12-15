@@ -34,7 +34,7 @@ export async function resolveServerArgs(args: string[], path = settingsFile()): 
     const training = args.includes('--official-training');
     const expected = 1 + Number(inspect) + Number(training) + (team ? 2 : 0) + (opponents ? 2 : 0);
     if (args.length !== expected || (inspect && (training || team || opponents))) {
-      throw new Error('Använd --save-config med --inspect-only eller med --official-training, --team och --opponents.');
+      throw new Error('Använd --save-config med --inspect-only eller --official-training. --team och --opponents är valfria i träningsläget.');
     }
     const data: Settings = { mode: inspect ? 'inspect' : 'training',
       ...(team ? { team: resolve(team) } : {}), ...(opponents ? { opponents: resolve(opponents) } : {}) };

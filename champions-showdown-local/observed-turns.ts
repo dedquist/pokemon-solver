@@ -31,6 +31,11 @@ function turnEvidence(lines: string[]) {
   const entrants = new Map<string, { species: string; name: string }>();
   const interrupted = new Set<string>();
   const megas = new Set<string>();
+  const redirect = lines.some(line => {
+    const [, event, , value] = line.split('|');
+    return event === 'move' && ['Follow Me', 'Rage Powder', 'Spotlight'].includes(value ?? '') ||
+      event === '-activate' && /(?:Lightning Rod|Storm Drain|Follow Me|Rage Powder|Spotlight)/.test(value ?? '');
+  });
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
     const [, event, actor, data, target, ...tags] = line.split('|');
@@ -53,7 +58,7 @@ function turnEvidence(lines: string[]) {
   }
   const damage = lines.filter(line => line.startsWith('|-damage|'));
   const direct = damage.filter(line => !line.includes('|[from] '));
-  return { moves, entrants, interrupted, megas, samples: damage.length ? 16 : 4,
+  return { moves, entrants, interrupted, megas, redirect, samples: damage.length ? 16 : 4,
     sweepHits: direct.length <= 2 && !lines.some(line => line.startsWith('|-hitcount|'))
       ? direct.map(line => lines.indexOf(line)) : [] };
 }
@@ -89,17 +94,49 @@ function historicalChoices(battle: Battle, side: Side, evidence: Extract<ReturnT
       const observed = evidence.moves.get(key);
       if (!observed) return evidence.interrupted.has(key);
       return names[i]?.[Number(number) - 1]?.id === battle.dex.moves.get(observed.name).id &&
-        (!location || observed.target === targetSlot(side, Number(location)));
+        (!location || !observed.target || observed.target === targetSlot(side, Number(location)) || evidence.redirect);
     }));
 }
 
 export type ReconstructionDiagnostics = { prefix: number; unsupported: number; choices: number; outcomes: number;
   unknownEvent?: { kind: string; turn: number };
   outcomeMismatch?: { kind: string; turn: number; offset: number };
+  profile?: ReconstructionProfile;
   limited?: boolean };
 
+export type ReconstructionProfile = {
+  openingMs: number; validationMs: number; reused: number; cold: number; worlds: number; trials: number; prunedTrials?: number;
+  menusMs: number; restoreMs: number; simulateMs: number; protocolMs: number; stateMs: number; cacheMs: number;
+};
+
+const damageMismatch = Symbol('public damage mismatch');
+
+function watchPublicDamage(log: string[], expected: { line: string; index: number }[], limit: number, end: number) {
+  let split = 0;
+  let damage = 0;
+  // Showdown only rewrites its last move/animation line. A public damage line
+  // is final as soon as its three-line split has been emitted.
+  log.push = function (...lines) {
+    for (const line of lines) {
+      Array.prototype.push.call(this, line);
+      if (split) {
+        split--;
+        if (split) continue;
+      } else if (line === '|split|p1' || line === '|split|p2') {
+        split = 2;
+        continue;
+      }
+      if (!line.startsWith('|-damage|')) continue;
+      const observed = expected[damage++];
+      if ((observed?.index ?? end) <= limit && observed?.line !== line) throw damageMismatch;
+    }
+    return this.length;
+  };
+}
+
 export function continueFromObservation(battle: Battle, events: string[], deadline: number, diagnostics?: ReconstructionDiagnostics,
-  keepProgress = false) {
+  keepProgress = false, pruneMismatchingDamage = false) {
+  const profile = diagnostics?.profile;
   const initial = visible(battle);
   if (!matchesPrefix(events, initial)) {
     if (diagnostics) diagnostics.prefix++;
@@ -126,17 +163,27 @@ export function continueFromObservation(battle: Battle, events: string[], deadli
       }
       continue;
     }
+    const observedDamage = pruneMismatchingDamage ? events.slice(offset).flatMap((line, i) =>
+      line.startsWith('|-damage|') ? [{ line, index: offset + i }] : []) : [];
     for (const state of states.values()) {
+      let mark = profile ? performance.now() : 0;
       const p1 = historicalChoices(state, 'p1', evidence);
       const p2 = historicalChoices(state, 'p2', evidence);
+      if (profile) profile.menusMs += performance.now() - mark;
       if (!p1.length || !p2.length) {
         if (diagnostics) diagnostics.choices++;
         continue;
       }
       const from = state.toJSON();
       for (const a of p1) for (const b of p2) {
-        const run = (seed: number, rolls: number[] = []) => {
+        const run = (seed: number, rolls: number[] = [], stopAt = -1) => {
+          mark = profile ? performance.now() : 0;
           const copy = Battle.fromJSON(structuredClone(from));
+          if (profile) {
+            profile.restoreMs += performance.now() - mark;
+            profile.trials++;
+            mark = performance.now();
+          }
           // Sample outcomes locally. The match RNG seed is unavailable to the coach.
           copy.prng = new PRNG([317 + seed * 2191, 1419 + seed * 131, 97 + seed * 2731, 4051 + seed * 1013]);
           const original = copy.randomizer;
@@ -160,9 +207,29 @@ export function continueFromObservation(battle: Battle, events: string[], deadli
               }
             };
           }
-          const accepted = (a || b) && (!a || copy.choose('p1', a)) && (!b || copy.choose('p2', b));
-          if (rolls.length) delete copy.randomizer;
-          return accepted ? { copy, projected: visible(copy) } : null;
+          const watch = pruneMismatchingDamage && stopAt >= (observedDamage[0]?.index ?? events.length);
+          if (watch) watchPublicDamage(copy.log, observedDamage, stopAt, events.length);
+          let accepted = false;
+          try {
+            accepted = Boolean(a || b) && (!a || copy.choose('p1', a)) && (!b || copy.choose('p2', b));
+          } catch (error) {
+            if (error !== damageMismatch) throw error;
+            // The rejected branch may still have an unfinished move log line.
+            // Keep it out of the diagnostics that locate the longest full replay.
+            if (diagnostics) diagnostics.outcomes++;
+            if (profile) profile.prunedTrials = (profile.prunedTrials ?? 0) + 1;
+          } finally {
+            if (rolls.length) delete copy.randomizer;
+            if (watch) Reflect.deleteProperty(copy.log, 'push');
+          }
+          if (profile) {
+            profile.simulateMs += performance.now() - mark;
+            mark = performance.now();
+          }
+          if (!accepted) return null;
+          const projected = visible(copy);
+          if (profile) profile.protocolMs += performance.now() - mark;
+          return { copy, projected };
         };
         const collect = (trial: NonNullable<ReturnType<typeof run>>) => {
           const { copy, projected } = trial;
@@ -179,6 +246,7 @@ export function continueFromObservation(battle: Battle, events: string[], deadli
             }
             return matched;
           }
+          mark = profile ? performance.now() : 0;
           const { prng: _rng, log: _log, inputLog: _inputs, ...stateData } = copy.toJSON();
           const key = JSON.stringify(stateData);
           const branch = pending.get(projected.length) ?? new Map<string, Battle>();
@@ -188,17 +256,24 @@ export function continueFromObservation(battle: Battle, events: string[], deadli
             } else branch.set(key, copy);
           }
           pending.set(projected.length, branch);
+          if (profile) profile.stateMs += performance.now() - mark;
           return branch.size > 12 ? Infinity : matched;
         };
         const [first, second] = evidence.sweepHits.map(hit => offset + hit);
         const seeds: { seed: number; matched: number }[] = [];
+        let bestMatched = -1;
         for (let sample = 0; sample < evidence.samples; sample++) {
           if (performance.now() >= deadline) return timedOut();
-          const trial = run(sample);
+          // A rejected trial may still supply the seed for the legal roll sweep.
+          // Stop only if it cannot beat an already observed prefix in that sweep.
+          const trial = run(sample, [], first === undefined ? Infinity : bestMatched);
           if (!trial) continue;
           const matched = collect(trial);
           if (matched === Infinity) return null;
-          if (first !== undefined && matched >= first) seeds.push({ seed: sample, matched });
+          if (first !== undefined && matched >= first) {
+            seeds.push({ seed: sample, matched });
+            bestMatched = Math.max(bestMatched, matched);
+          }
         }
         // Keep ordinary accuracy, crits, order and effects. First find rolls
         // that reach the next observed hit before varying that hit separately.
@@ -208,7 +283,7 @@ export function continueFromObservation(battle: Battle, events: string[], deadli
         let secondRolls = 0;
         for (let roll = 0; roll < 16; roll++) {
           if (performance.now() >= deadline) return timedOut();
-          const trial = run(seed, [roll]);
+          const trial = run(seed, [roll], second === undefined ? Infinity : second - 1);
           if (!trial) continue;
           const matched = collect(trial);
           if (matched === Infinity) return null;
@@ -217,7 +292,7 @@ export function continueFromObservation(battle: Battle, events: string[], deadli
           // first rolls. Bound second-hit retries per choice pair.
           for (let next = 0; next < 16 && secondRolls < 64; next++, secondRolls++) {
             if (performance.now() >= deadline) return timedOut();
-            const two = run(seed, [roll, next]);
+            const two = run(seed, [roll, next], Infinity);
             if (two && collect(two) === Infinity) return null;
           }
         }

@@ -28,8 +28,34 @@ export function readStandardClient(allowedCommands, official, statusOnly = false
     }
   }
   if (!connected || (modern && room.connected !== true)) return unavailable('disconnected', scope);
-  const autoplayEligible = Boolean(official && battle?.rated === false && Array.isArray(queue) &&
-    queue.length <= 15_000 && !queue.some(line => typeof line === 'string' && /^\|(?:rated|tournament)(?:\||$)/.test(line)));
+  const normalize = value => typeof value === 'string' ? value.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  const hasLog = Array.isArray(queue) && queue.length <= 15_000;
+  if (official && statusOnly && scope && hasLog) {
+    const prefix = '|showteam|' + (side === 'p1' ? 'p2' : 'p1') + '|';
+    const sheets = new Set();
+    for (const line of queue) {
+      if (typeof line !== 'string') continue;
+      if (line.startsWith('|turn|')) break;
+      if (line.startsWith(prefix) && line.length <= 16_000 && !/[\r\n]/.test(line)) sheets.add(line);
+    }
+    scope.sheetLines = [...sheets];
+  }
+  const ratedMarker = hasLog && queue.findLast(line => typeof line === 'string' && /^\|rated(?:\||$)/.test(line));
+  const tournament = hasLog && queue.some(line => typeof line === 'string' &&
+    /^(?:\|tournament(?:\||$)|\|rated\|.*tournament)/i.test(line));
+  const ladder = typeof ratedMarker === 'string' && /^\|rated(?:\|(?:Rated battle)?)?$/i.test(ratedMarker);
+  const isMatchingBotAccount = () => {
+    if (!official?.botAccount || !scope) return false;
+    const ownPlayer = queue.findLast(line =>
+      typeof line === 'string' && line.startsWith('|player|' + side + '|'))?.split('|')[3];
+    const account = normalize(modern ? globalThis.PS.user?.userid : app?.user?.get?.('userid'));
+    return account === official.botAccount && account === normalize(ownPlayer);
+  };
+  const unrated = !ratedMarker && (battle?.rated === false ||
+    !battle?.rated && hasLog && queue.includes('|gametype|doubles'));
+  const autoplayEligible = Boolean(official && hasLog && !tournament &&
+    (unrated || ladder && isMatchingBotAccount()));
+  if (statusOnly && scope) scope.autoplayEligible = autoplayEligible;
   const botRoom = autoplayEligible && scope && playback?.room === room.id && playback.side === side;
   if (statusOnly && botRoom && playback.skip && !battle.ended && battle.currentStep < queue.length &&
       battle.seeking !== Infinity && typeof battle.seekTurn === 'function') battle.seekTurn(Infinity);

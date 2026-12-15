@@ -24,17 +24,23 @@ Använd läget för orankad VGC Reg M-D-träning med en införstådd motståndar
 
 Vid både dragval och tvingat byte kan servern pröva alternativa motståndarset när direkt skada i loggen avviker från modellen. Ett simulerat råd kräver fortfarande att ett scenario återskapar loggen och den egna aktuella begäran.
 
+När ett motståndardrag blir synligt söker servern först efter kompletta katalogset som innehåller alla drag som samma Pokémon har visat. Saknas en match bygger servern alternativa lagliga set med de observerade dragen och prövar matchförloppet igen. Drag som uttryckligen anropats av andra drag eller har kopierats räknas inte som setbevis. Ett öppet lagblad används som källa för de delade setuppgifterna.
+
 Det senaste lyckade rådet visas som inaktuellt när en ny begäran kommer. Ett längre sökpass körs i en separat tråd. Pausa, en ny begäran eller en stängd panel avbryter arbetet för den gamla beslutspunkten. Med **Lös** väljer spelaren alla drag i Showdown.
 
 Den officiella sidopanelen laddar senaste lokala värdenätet från champions-coach/runs/value-league/checkpoint.json. Starta om motorn för att ta in en ny sparpunkt. Lagval, dragpar och tvingade byten simuleras i den pinnade Showdown-motorn. Alla egna gemensamt lagliga val i modellen jämförs. Sökningen tar två slumputfall per kombination, med likformigt samplade motdrag och viktade laghypoteser. Vid lagval används högst två motdrag per scenario och upp till fyra scenarier, annars högst fyra motdrag och upp till åtta scenarier. Ett avslutat simulerat utfall kommer från Showdowns vinstbesked. Övriga positioner värderas med nätet. När läget eller kontrollpunkten inte kan verifieras avstår boten.
 
 **Spela som bot** använder den aktiva spelarsidan på play.pokemonshowdown.com. Öppna en orankad direktutmaning i Reg M-D med införstådd motståndare och aktivera knappen i fliken som ska spela botens sida. Om du spelar på den andra sidan från samma dator, öppna den i ett separat fönster så att botens matchflik förblir aktiv i sitt fönster. Håll sidopanelen öppen. Boten kan läsa nästa serverbegäran medan animationen släpar efter. Markera **Hoppa över animationer med boten** för att även spola fram botens matchvy automatiskt. **Pausa** stoppar automatspel. Inga utmaningar skapas eller accepteras av tillägget.
 
+För ladder, öppna **Registrerat botkonto för ladder** och spara Showdown-namnet på kontot som Showdown har godkänt som bot. Namnet blir kvar lokalt och måste matcha både den inloggade identiteten och den egna sidan i matchloggen. Registreringen sköts av Showdown. Deras matchmaking begränsar botmatcher till andra botar och människor som valt att möta dem. Klicka på **Spela som bot** för den aktuella matchen. Turneringsmatcher och okända rankade rum spärras. [Showdowns botpolicy](https://www.smogon.com/forums/threads/initial-policy-on-bots.3789528/) · [Matchmakingkoden](https://github.com/smogon/pokemon-showdown/blob/master/server/ladders.ts#L364)
+
 Boten väntar på motorns simulerade slutsvar för varje begäran och skickar lagval, dragpar eller tvingade byten via Showdowns vanliga klient. Preliminära resultat och den mjuka sökbudgeten utlöser inget spelval. Panelen visar när valet har lämnats och väntar på att Showdown går vidare. Ett avvisat val pausar boten så att du kan välja själv. Om Showdowns egen matchtimer hinner stänga valet kan den turen gå förlorad. Kom överens om att spela med matchtimern avstängd om ni vill testa längre sökningar. Om motorn avslutar utan simulerat råd kan du själv slutföra valet på botens sida.
 
 Med samma Playwright-inställningar som fullserverprovet körs automatspelsregressionen med node test/full-server-browser.cjs --autoplay. Den lokala Showdown-servern ska acceptera Fake Out och Mega Tailwind i samma dragpar och öppna nästa begäran.
 
-Vid lagval använder panelen den egna begäran om att välja fyra av sex. Om Showdown visar frågan om öppet lagblad innan den egna begäran finns visar panelen en väntestatus. Med en giltig begäran kan lagvalet analyseras även om klienten ännu har HTML-rader för frågan i kön. HTML-raderna skickas aldrig till motorn. När flera varianter matchar, eller när Teambuilder saknar laget, kan du välja rätt lag via **Spara Teambuilder-lag** eller använda en lokal lagfil via `--team`. Aktuella stats och föremål visas från begäran även när en full laguppsättning saknas.
+Vid lagval använder panelen den egna begäran om att välja fyra av sex. Starta analysen när den visas. Om en exakt lagimport saknas bygger servern laget av drag, föremål, förmågor och stats i begäran. Nätet och simulatorn får en legal nature och statspoängsfördelning som återskapar de observerade statsen. Flera fördelningar kan ge samma värden före en formändring och olika värden efteråt. Servern återanvänder laget i samma match. Om du ansluter efter lagval och bara de fyra valda finns i begäran kan ett matchande Teambuilder-lag eller en valfri lokal lagfil via `--team` fylla i resten.
+
+Om Showdown frågar om öppet lagblad före den egna begäran visar panelen en väntestatus. Lagvalet kan analyseras när begäran finns, även om frågans HTML-rader ligger kvar i klientens kö. HTML-raderna skickas aldrig till motorn.
 
 Vid dragval prövar motorn både ordinarie dragpar och Mega-varianter för de egna positioner där den aktuella begäran erbjuder Mega. Varje dragpar får innehålla högst en Mega. En observerad Mega kräver en formändring följd av en Mega-bekräftelse för samma Pokémon. Showdown återskapar då form, typ, förmåga och effekter som Contrary. En offentlig replay visar vilka Mega-utvecklingar som faktiskt skedde. Den visar inte vilka egna alternativ som fanns i den privata begäran.
 
@@ -60,7 +66,7 @@ bun run server.ts
 `catalogs/reg-md-doubles.json` ingår i standardkatalogen och innehåller kompletta exempelset för Froslass, Heatran, Rillaboom, båda Basculegion-formerna, Staraptor och Kingambit. Seten har lika modellvikt och gäller Champions VGC Reg M-D-dubblar. Heatran har noll statspoäng som antagande eftersom fördelningen saknas. Basculegion-F har en egen specialattackerande hypotes. Om du vill använda just den filen som enda katalog, kör följande från `champions-showdown-local`.
 
 ```powershell
-bun run server.ts --official-training --team "$env:USERPROFILE\team.txt" --opponents ".\catalogs\reg-md-doubles.json"
+bun run server.ts --official-training --opponents ".\catalogs\reg-md-doubles.json"
 ```
 
 #### Smogon och PKMN
@@ -291,3 +297,22 @@ rekonstrueras. Vid matchslut sparas kodade beslut som följts av en ny begäran 
 matchloggar eller spelarnamn. Ligan läser posterna i `priority-matches/` vid nästa datainsamling.
 En insamlad position kan användas upp till tre gånger per generation. Tillägget får som mest stå för en
 fjärdedel av träningspositionerna efter omsampling. Utvärderingsmatcherna använder fortfarande sina egna data.
+
+### Modellval i sidopanelen
+
+Modellmenyn läser den lokala serverns katalog. Den sparar valet av modellfamilj
+i tillägget. Ett pågående pass behåller familjen och varje ny analys läser dess
+aktuella version. Regerande liganät följer best i ligans state.json.
+
+Den lokala servern söker CTS PPO, openVGCengine och Nolelle BC under
+träningsprojektets runs-mapp. CHAMPIONS_MODEL_ROOT kan ange en annan coachrot.
+För att lägga in en egen kompatibel policyfamilj, lägg färdigskrivna
+model-N.pt i runs/plugin-models/<familj>/ i coachroten. Använd ett familjenamn
+med gemener, siffror och bindestreck. Den högsta generationen i varje familj
+visas. Publicera en färdig fil med atomiskt namnbyte från en temporär fil.
+Checkpoints behöver stöd i coachrotens tools/train-elite.py. En annan
+modellarkitektur behöver en inference-adapter för sin observation och sina val.
+
+openVGCengine använder sin CTS-policy och offentlig matchhistorik även om ett
+öppet lagblad finns. Nolelle BC använder CTS PPO för lagval och sin egen policy
+för drag och byten. Panelen visar vilken modell som gav rådet.

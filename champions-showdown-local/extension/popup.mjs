@@ -1,6 +1,6 @@
 import { trainingSession, trainingStatusText } from './training-session.mjs';
-import { publicProtocol } from './protocol.mjs';
-import { activeCapture, activeDecisionStatus, activeStandardClient, decisionKey, requestAdvice, requestInspection,
+import { origin, publicProtocol, opponentSheetStatus } from './protocol.mjs';
+import { activeCapture, activeDecisionStatus, activeStandardClient, autoplayReady, decisionKey, matchKey, requestAdvice, requestInspection,
   requestTrainingAdvice, saveTrainingMatch } from './transport.mjs';
 import { activeOfficialReplay } from './official-replay.mjs';
 import { activeBattleTeams, activeContext, matchSavedTeam, saveTeambuilder, savedTeams } from './page-context.mjs';
@@ -31,7 +31,13 @@ const skipAnimations = document.querySelector('#skip-animations');
 const history = document.querySelector('#previous');
 const rosterPanel = document.querySelector('#own-roster');
 const rosterStats = document.querySelector('#own-roster-stats');
+const sheetIndicator = document.querySelector('#opponent-sheet');
 const { id: windowId } = await chrome.windows.getCurrent();
+const accountField = document.querySelector('#bot-account');
+const accountKey = 'registeredBotAccount';
+const normalizeAccount = value => String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+let botAccount = normalizeAccount((await chrome.storage.local.get(accountKey))[accountKey]);
+accountField.value = botAccount;
 const tabs = {
   query: () => chrome.tabs.query({ active: true, windowId }),
   sendMessage: (...args) => chrome.tabs.sendMessage(...args),
@@ -44,6 +50,12 @@ let activeKind;
 let activeTabId;
 let markerInFlight = false;
 let rosterKey;
+
+function showOpponentSheet(status) {
+  const text = opponentSheetStatus(status?.sheetLines, status?.side);
+  sheetIndicator.textContent = text;
+  sheetIndicator.hidden = !text;
+}
 
 function showOwnTeam(input) {
   const pokemon = input?.own?.request?.side?.pokemon;
@@ -58,9 +70,64 @@ function showOwnTeam(input) {
 }
 
 const structuredBot = document.querySelector('#structured-bot');
+const policyModel = document.querySelector('#policy-model');
+const policyPreference = 'selectedPolicyModel';
+let selectedPolicy = (await chrome.storage.local.get(policyPreference))[policyPreference] ?? '';
+let matchPolicy = '';
+let modelSignature;
+let catalog = [];
+function describeModel() {
+  const row = catalog.find(m => m.id === policyModel.value);
+  const stats = document.querySelector('#model-rating');
+  if (!stats) return;
+  const fmt = n => n.toLocaleString('sv-SE', { maximumFractionDigits: 0 });
+  const message = row?.rank === 1
+    ? row.clear ? 'Säker ledning i serien.' : 'Högst uppmätt Elo. Ledningen är osäker.'
+    : row?.tied ? 'Ingen säker skillnad mot ettan.' : '';
+  stats.textContent = row?.ci
+    ? 'Lokal Elo · 95 % KI ' + row.ci.map(fmt).join('–') + ' · ' + (row.score*100).toFixed(2).replace('.', ',') + ' % matchpoäng\n'
+      + 'Alla mot alla · ' + fmt(row.n) + ' spegelpar · snitt 1 000\n' + message
+    : 'Ej rankad i den lokala serien.';
+}
+
+async function refreshModels() {
+  if (activeKind !== 'official') return;
+  const response = await fetch(origin + '/models', { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(2500) }).catch(() => null);
+  if (!response?.ok) return;
+  const models = await response.json().catch(() => null);
+  if (!Array.isArray(models)) return;
+  const signature = JSON.stringify(models);
+  if (signature === modelSignature) return;
+  modelSignature = signature;
+  catalog = models;
+  if (!selectedPolicy && models.some(m => m.id === 'auto')) selectedPolicy = 'auto';
+  policyModel.replaceChildren();
+  if (!models.some(m => m.id === 'auto')) policyModel.add(new Option('Standard', ''));
+  for (const m of models) {
+    const rank = m.rank && m.id !== 'auto' ? '#' + m.rank + '  ' : '';
+    const score = m.ci ? ' · ' + Math.round(m.elo) + ' Elo' : (m.generation ? ' · ' + m.generation : '') + ' · ej rankad';
+    policyModel.add(new Option(rank + m.label + score, m.id));
+  }
+  if (selectedPolicy && !models.some(model => model.id === selectedPolicy)) {
+    const unavailable = new Option('Vald modell tillfälligt otillgänglig', selectedPolicy);
+    unavailable.disabled = true;
+    policyModel.add(unavailable);
+  }
+  policyModel.value = selectedPolicy;
+  describeModel();
+  document.querySelector('#training-record').hidden = !['', 'league'].includes(selectedPolicy);
+}
+
+policyModel.onchange = () => {
+  selectedPolicy = policyModel.value;
+  describeModel();
+  document.querySelector('#training-record').hidden = !['', 'league'].includes(selectedPolicy);
+  void chrome.storage.local.set({ [policyPreference]: selectedPolicy });
+};
+const modelTimer = setInterval(refreshModels, 4000);
 const training = trainingSession({
   saveMatch: saveTrainingMatch,
-  read: () => activeStandardClient(tabs, chrome.scripting, true, training.playback),
+  read: () => activeStandardClient(tabs, chrome.scripting, true, training.playback, botAccount),
   requestAdvice: async (capture, team, signal, authorize, updates) => {
     const { input, verify } = capture;
     const site = team ? [] : await activeBattleTeams(tabs, chrome.scripting, capture).catch(() => []);
@@ -68,7 +135,7 @@ const training = trainingSession({
     await verify();
     if (!authorize()) return null;
     showOwnTeam(input);
-    return requestTrainingAdvice(input, true, (url, options) => fetch(url, { ...options, signal }), saved, site, { ...updates, neural: true });
+    return requestTrainingAdvice(input, true, (url, options) => fetch(url, { ...options, signal }), saved, site, { ...updates, neural: true, policy: matchPolicy, recordTraining: structuredBot.checked && (!matchPolicy || matchPolicy === 'league') });
   },
   write: (report, textOnly = false) => {
     const text = typeof report === 'string' ? report : reportText(report);
@@ -76,9 +143,10 @@ const training = trainingSession({
     return text;
   },
   render: ({ running, previous, analysis }) => {
+    policyModel.disabled = running;
     currentAnalysis = analysis;
     showAnalysisProgress();
-    autoplay.disabled = running || !displayedStatus?.autoplayEligible || !decisionKey(displayedStatus);
+    autoplay.disabled = Boolean(training.playback) || !autoplayReady(displayedStatus);
     solve.textContent = running ? 'Pausa' : 'Lös';
     solve.disabled = !running && !decisionKey(displayedStatus);
     history.hidden = !previous;
@@ -94,6 +162,7 @@ function invalidate(suspend = false) {
   displayedStatus = undefined;
   rosterKey = undefined;
   showOwnTeam();
+  showOpponentSheet();
   if (!statusLine.hidden) statusLine.textContent = 'Kontrollerar aktuellt val.';
   if (suspend) training.suspend();
   else training.clear();
@@ -102,6 +171,7 @@ function invalidate(suspend = false) {
 
 function reportText(report) {
   const recommendation = report.recommendation;
+  const decision = report.phase === 'teampreview' ? 'Lagval' : 'Tur ' + report.cutoff?.turn;
   return recommendation ? [
       (report.status === 'preliminary' ? 'Preliminärt råd  ' : 'Rekommendation  ') + (recommendation.label ?? recommendation.protocol),
       recommendation.leads ? 'Leads  ' + recommendation.leads.join(' + ') : '',
@@ -110,9 +180,11 @@ function reportText(report) {
         ? ' · tillgängliga ersättare rangordnade efter återstående HP.'
         : report.phase === 'teampreview' ? ' · typtäckning mot synliga arter.'
           : ' · drag och mål från din aktuella begäran och den synliga planen.') :
-        'Tur ' + report.cutoff.turn + ' · ' + report.compatible + ' kompatibla hypoteser',
+        report.observedPolicy ? decision + ' · Modellens uppskattning från aktuell begäran och offentlig matchlogg.' :
+        decision + ' · ' + report.compatible + ' kompatibla hypoteser',
       report.fallbackReason ? 'Simuleringen gav inget råd. ' + report.fallbackReason : '',
       report.unknownEvent ? 'Okänd händelse på tur ' + report.unknownEvent.turn + ' (' + report.unknownEvent.kind + ').' : '',
+      report.ownTeamSource === 'showdown-request' ? 'Eget lag från Showdown. Nature och statspoäng modelleras från observerade stats.' : '',
       report.hypothesisSource === 'bundled-assumptions' ? 'Motståndarens set bygger på antaganden från den medföljande katalogen.' : '',
       report.hypothesisSource === 'smogon-marginals' ? 'Setvikterna uppskattas från Smogons separata frekvenser.' : '',
       report.hypothesisSource === 'smogon-regmc-proxy' ? 'Setvikterna uppskattas från Smogon Reg M-C. Seten har kontrollerats för Reg M-D.' : '',
@@ -120,10 +192,12 @@ function reportText(report) {
       report.hypothesisSource === 'local-set-catalog' ? 'Motståndarens set bygger på den lokala katalogen. Lagkombinationerna är hypoteser.' : '',
       report.hypothesisSource === 'open-team-sheet' ? 'Motståndarens öppna lagblad används. Statspoängen är antaganden.' : '',
       report.hypothesisSource === 'damage-adjusted' ? 'Skadan stämde med alternativa antaganden om motståndarens set.' : '',
+      report.hypothesisSource === 'observed-moves' ? 'Motståndarens set har anpassats efter drag i den offentliga loggen.' : '',
       report.reconstructionPartial ? 'Rådet bygger på en del av de kompatibla scenarierna.' : '',
       report.analysisOngoing ? 'Analysen fortsätter i bakgrunden.' : '',
       report.modelBasis === 'observed-opening' ? 'Tur ett utifrån synlig öppning. Motståndarens set och reserver är hypoteser.' : '',
       report.modelBasis === 'observed-continuation' ? 'Bygger på den offentliga matchloggen. Motståndarens set och reserver är hypoteser.' : '',
+      report.policyLabel ? report.policyLabel + ' · ' + report.neuralGeneration :
       report.structuredPolicy ? 'Ligans policy · generation ' + report.neuralGeneration :
       !report.probability && report.neuralGeneration ? 'Värdenät generation ' + report.neuralGeneration +
         ' · förväntat nätvärde ' + recommendation.value.toFixed(2) : '',
@@ -247,6 +321,7 @@ async function updateContext() {
   const selected = teams.value;
   teams.replaceChildren(new Option('Matcha automatiskt', ''), ...stored.map((team, index) => new Option(team.name, String(index + 1))));
   if (selected && Number(selected) <= stored.length) teams.value = selected;
+  void refreshModels();
   void updateDecisionStatus();
 }
 
@@ -257,9 +332,10 @@ async function updateDecisionStatus() {
   try {
     const playback = training.playback;
     const status = await activeDecisionStatus(tabs, chrome.scripting, activeKind === 'official',
-      playback && { ...playback, skip: skipAnimations.checked }).catch(() => null);
+      playback && { ...playback, skip: skipAnimations.checked }, botAccount).catch(() => null);
     if (stamp !== contextGeneration) return;
     const key = decisionKey(status);
+    showOpponentSheet(status);
     if (decisionKey(displayedStatus) !== key) {
       rosterKey = undefined;
       showOwnTeam();
@@ -279,7 +355,10 @@ async function updateDecisionStatus() {
     statusLine.textContent = key ? phases[status.phase] + ' · tur ' + status.turn : explanation[status?.unavailable] ??
       'Väntar på ett eget val i den aktiva matchfliken.';
     if (!training.running) solve.disabled = !key || activeKind !== 'official';
-    autoplay.disabled = training.running || !key || activeKind !== 'official' || !status?.autoplayEligible;
+    autoplay.disabled = Boolean(training.playback) || activeKind !== 'official' || !autoplayReady(status);
+    autoplay.title = key && !status?.autoplayEligible
+      ? 'För ladder måste ditt registrerade botkonto matcha den inloggade spelarsidan. Turneringar stöds inte.'
+      : 'Aktivera automatspel för den här matchen.';
     if (activeKind === 'official') await training.observe(status, statusLine.textContent);
     if (activeKind === 'official' && key && rosterKey !== key) {
       const capture = await activeStandardClient(tabs, chrome.scripting, true).catch(() => null);
@@ -319,26 +398,53 @@ const progressTimer = setInterval(showAnalysisProgress, 1000);
 void updateContext();
 
 async function startTraining(playAutomatically) {
-  if (training.running) {
+  if (!playAutomatically && training.running) {
     training.pause('Pausad.');
     return;
   }
-  const shown = decisionKey(displayedStatus);
+  const keyForMode = playAutomatically ? matchKey : decisionKey;
+  const shown = keyForMode(displayedStatus);
   if (!shown || activeKind !== 'official') return;
   const stamp = contextGeneration;
-  const status = await activeDecisionStatus(tabs, chrome.scripting, true).catch(() => null);
-  if (stamp !== contextGeneration || decisionKey(status) !== shown || training.running || (playAutomatically && !status?.autoplayEligible)) return;
+  const status = await activeDecisionStatus(tabs, chrome.scripting, true, undefined, botAccount).catch(() => null);
+  if (stamp !== contextGeneration || keyForMode(status) !== shown ||
+      (playAutomatically ? training.playback || !autoplayReady(status) : training.running)) return;
   stopWatching?.();
   ++generation;
-  training.start(status, teams.value, playAutomatically, structuredBot.checked);
+  matchPolicy = policyModel.value;
+  training.start(status, teams.value, playAutomatically, structuredBot.checked && ['', 'league'].includes(matchPolicy));
 }
 solve.addEventListener('click', () => void startTraining(false));
 autoplay.addEventListener('click', () => void startTraining(true));
+document.querySelector('#bot-account-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const message = document.querySelector('#bot-account-status');
+  try {
+    const account = normalizeAccount(accountField.value);
+    await chrome.storage.local.set({ [accountKey]: account });
+    message.textContent = account ? 'Sparat lokalt.' : 'Botkontot borttaget.';
+  } catch {
+    message.textContent = 'Kunde inte spara botkontot.';
+  }
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !(accountKey in changes)) return;
+  const next = normalizeAccount(changes[accountKey].newValue);
+  if (next === botAccount) return;
+  botAccount = next;
+  accountField.value = next;
+  if (training.running && training.playback) training.pause('Pausad eftersom botkontot ändrades.');
+  displayedStatus = undefined;
+  autoplay.disabled = true;
+  void refreshModels();
+  void updateDecisionStatus();
+});
 addEventListener('pagehide', () => {
   training.clear();
   stopWatching?.();
   clearInterval(statusTimer);
   clearInterval(progressTimer);
+  clearInterval(modelTimer);
 });
 
 document.querySelector('#from-file').addEventListener('submit', event => {

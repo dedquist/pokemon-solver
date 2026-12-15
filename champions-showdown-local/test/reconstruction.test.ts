@@ -4,7 +4,7 @@ import { PRNG } from '../../champions-coach/node_modules/pokemon-showdown/dist/s
 import catalog from '../catalogs/reg-md-doubles.json';
 import { applyStep, modelBattle, publicLog, recommend, start, type Scenario, type Set } from '../coach';
 import { readObservation } from '../extension/protocol.mjs';
-import { continueFromObservation } from '../observed-turns';
+import { continueFromObservation, type ReconstructionDiagnostics } from '../observed-turns';
 import { preliminaryMoves } from '../preliminary';
 import { fixturesModel, snapshot, threeFixtures } from './fixtures';
 
@@ -105,9 +105,23 @@ test('recovers two direct damage rolls that sixteen ordinary seeds miss', () => 
     .find(events => events.filter(line => line.startsWith('|-damage|')).length === 2 &&
       !events.some(line => line.startsWith('|-crit|')) && !tried.has(events.join('\n')));
   expect(gap).toBeDefined();
-  expect(continueFromObservation(initial, gap!, performance.now() + 5_000)?.length).toBeGreaterThan(0);
+  const resolve = (events: string[], prune: boolean, diagnostics?: ReconstructionDiagnostics) =>
+    continueFromObservation(Battle.fromJSON(structuredClone(initial.toJSON())), events, performance.now() + 5_000,
+      diagnostics, false, prune);
+  const baseline = resolve(gap!, false)!;
+  expect(baseline.length).toBeGreaterThan(0);
+  const profile = { openingMs: 0, validationMs: 0, reused: 0, cold: 0, worlds: 0, trials: 0, prunedTrials: 0,
+    menusMs: 0, restoreMs: 0, simulateMs: 0, protocolMs: 0, stateMs: 0, cacheMs: 0 };
+  const summary = (states: typeof baseline) => states.map(battle => {
+    const { prng: _prng, log: _log, ...state } = battle.toJSON();
+    return { state, public: publicLog(battle).filter(line => !line.startsWith('|t:|')) };
+  });
+  const diagnostics = { prefix: 0, unsupported: 0, choices: 0, outcomes: 0, profile };
+  expect(summary(resolve(gap!, true, diagnostics)!)).toEqual(summary(baseline));
+  expect(profile.prunedTrials).toBeGreaterThan(0);
   const impossible = gap!.map(line => line.startsWith('|-damage|p2a: ') ? line.replace(/\|\d+\/100[^|]*$/, '|1/100') : line);
-  expect(continueFromObservation(initial, impossible, performance.now() + 5_000)).toEqual([]);
+  expect(resolve(impossible, false)).toEqual([]);
+  expect(resolve(impossible, true)).toEqual([]);
 }, 30_000);
 
 test('tries the other starting ability order when two leads share a Speed stat', () => {

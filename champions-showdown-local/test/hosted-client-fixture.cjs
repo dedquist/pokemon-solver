@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 
 async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin, coach) {
   const id = 'gen9championsvgc2026regmd-123';
@@ -12,7 +13,7 @@ async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin
     const fixture = { id, connected: true, side: { id: capture.side }, choices: { choices: [] },
       request: { ...capture.own.request, rqid: 19, opponent: 'PRIVATE_SET' },
       battle: { stepQueue: capture.lines, currentStep: capture.lines.length, ended: false, rated: false } };
-    const list = team ? [{ format: 'gen9championsvgc2026regmd', packedTeam: team }] : [];
+    const list = team && id !== previewRoom ? [{ format: 'gen9championsvgc2026regmd', packedTeam: team }] : [];
     return '<script>globalThis.PS = ' + JSON.stringify({
       connection: { connected: true }, room: fixture, teams: { list },
     }).replace(/</g, '\\u003c') + ';</script>';
@@ -93,6 +94,7 @@ async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin
   await popup.waitForFunction(() => document.querySelector('#decision-status').textContent === 'Dragval · tur 1');
   await popup.waitForFunction(() => !document.querySelector('#own-roster').hidden);
   assert.equal(trainingRequests, 0);
+  assert.match(await popup.locator('#opponent-sheet').innerText(), team ? /mottaget · 6 Pokémon/ : /ännu inte mottagits/);
   const inspected = popup.waitForRequest(request => request.url() === coachOrigin + '/inspect');
   await contextAction('Läs matchläge');
   const input = (await inspected).postDataJSON();
@@ -125,6 +127,7 @@ async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin
   if (preview) {
     const state = () => popup.locator('#decision-status').textContent();
     const clickSolve = () => popup.locator('#solve').evaluate(button => button.click());
+    const botButton = popup.locator('#autoplay');
     const nextResponse = () => popup.waitForResponse(response => response.url() === coachOrigin + '/training');
     const advice = async (begin = clickSolve) => {
       const index = await popup.evaluate(() => globalThis.fixtureReports.length);
@@ -145,12 +148,39 @@ async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin
     await page.bringToFront();
     await page.evaluate(() => {
       const { room } = PS;
+      delete room.battle.rated;
       room.previewRequest = room.request;
       room.request = null;
       room.battle.stepQueue.push('|uhtml|otsrequest|Fiktiv fråga om öppet lagblad');
     });
     await popup.waitForFunction(() => document.querySelector('#decision-status').textContent.includes('öppet lagblad'));
     assert.ok(await popup.locator('#solve').isDisabled());
+    assert.ok(await botButton.isEnabled());
+    await botButton.evaluate(button => button.click());
+    await popup.waitForFunction(() => document.querySelector('#result').textContent.includes('Automatspel aktivt'));
+    await clickSolve();
+    const indicator = popup.locator('#opponent-sheet');
+    assert.match(await indicator.textContent(), /ännu inte mottagits/);
+    const opponentSheet = snapshot.lines.find(line => line.startsWith('|showteam|p2|'));
+    assert.ok(opponentSheet);
+    await page.evaluate(sheet => PS.room.battle.stepQueue.push(
+      sheet.replace('|p2|', '|p1|'), '|uhtmlchange|otsrequest|'), opponentSheet);
+    await popup.waitForFunction(() => document.querySelector('#decision-status').textContent.includes('Väntar på ett eget val'));
+    assert.match(await indicator.textContent(), /ännu inte mottagits/);
+    await page.evaluate(sheet => PS.room.battle.stepQueue.push(sheet), opponentSheet);
+    await popup.waitForFunction(() => document.querySelector('#opponent-sheet').textContent.includes('mottaget · 6 Pokémon'), null,
+      { timeout: 5000 });
+    await page.evaluate(() => {
+      const { room } = PS;
+      room.id = 'battle-gen9championsvgc2026regmd-987';
+      room.battle.stepQueue.splice(-2);
+    });
+    await popup.waitForFunction(() => document.querySelector('#opponent-sheet').textContent.includes('ännu inte mottagits'));
+    await page.evaluate(() => {
+      const { room } = PS;
+      room.id = 'battle-gen9championsvgc2026regmd-456';
+      room.battle.stepQueue.pop();
+    });
     await page.evaluate(() => {
       const { room } = PS;
       room.battle.stepQueue.push('|uhtmlchange|otsrequest|');
@@ -167,10 +197,20 @@ async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin
     const first = await advice(coach.start);
     assert.equal(first.status, 'complete', first.reason ?? first.error);
     assert.equal(first.phase, 'teampreview');
-    assert.equal(first.ownTeamSource, 'showdown-teambuilder');
+    assert.equal(first.ownTeamSource, 'showdown-request');
     assert.match(await popup.locator('#own-roster-stats').textContent(), /HP \d+\/\d+.*Atk \d+.*Spe \d+/);
     assert.match(first.recommendation.protocol, /^team [1-6]{4}$/);
     await current();
+    assert.match(await popup.locator('#result').textContent(), /Eget lag från Showdown/);
+    await page.evaluate(() => {
+      globalThis.previewCommands = [];
+      PS.room.sendDirect = command => previewCommands.push(command);
+    });
+    assert.ok(await botButton.isEnabled());
+    await botButton.evaluate(button => button.click());
+    await page.waitForFunction(() => globalThis.previewCommands.length === 1);
+    assert.match(await page.evaluate(() => previewCommands[0]), /^\/choose team [1-6]{4}\|19$/);
+    await clickSolve();
 
     await page.goto(official);
     await popup.waitForFunction(() => document.querySelector('#decision-status').textContent === 'Dragval · tur 1' &&
@@ -352,7 +392,6 @@ async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin
     const waitForStream = id => popup.waitForFunction(id => globalThis.streams.has(id), id);
     const updateBot = (id, type, status) => popup.evaluate(
       ([id, type, status]) => streams.get(id)(type, status), [id, type, status]);
-    const botButton = popup.locator('#autoplay');
     await popup.waitForFunction(() => !document.querySelector('#autoplay').disabled);
     await botButton.evaluate(button => button.click());
     await waitForStream(19);
@@ -405,6 +444,59 @@ async function verifyHostedFixture(browser, snapshot, preview, team, coachOrigin
     console.log(JSON.stringify({ officialTrainingFixture: true, preview: first.recommendation.protocol,
       recommendation: output.recommendation.protocol, automaticRequests: mocked, staleAndTimeout: true,
       unknownTargets: true, pause: true, unsupportedHost: true, engineStartedAfterSolve: true }));
+
+    if (process.env.CHAMPIONS_STRUCTURED_RUN) {
+      await browser.unroute(coachOrigin + '/training');
+      const fixture = choice => JSON.parse(execFileSync('bun', ['run', 'test/observed-network-fixture.ts',
+        ...(choice ? [choice] : [])], { encoding: 'utf8', windowsHide: true }));
+      const loadRequest = ({ observation, team }) => page.evaluate(({ observation, team }) => {
+        const { room, teams } = PS;
+        room.request = { ...observation.own.request, rqid: observation.cutoff.requestId };
+        room.choices = { choices: [] };
+        room.battle.stepQueue = observation.lines;
+        room.battle.currentStep = observation.lines.length;
+        teams.list = [{ format: 'gen9championsvgc2026regmd', packedTeam: team }];
+      }, { observation, team });
+      const observedReport = async requestId => {
+        const result = await popup.waitForFunction(requestId => fixtureReports.find(report =>
+          report.observedPolicy && report.cutoff.requestId === requestId), requestId, { timeout: 15_000 }).catch(async error => {
+          throw new Error('No observed-policy result for request ' + requestId + ': ' +
+            await popup.locator('#result').textContent(), { cause: error });
+        });
+        const report = await result.jsonValue();
+        assert.equal(report.status, 'complete');
+        assert.equal(report.trainingToken, undefined);
+        return report.recommendation.protocol;
+      };
+      for (const bot of [false, true]) {
+        await page.goto(official);
+        await page.bringToFront();
+        await page.evaluate(() => {
+          globalThis.sentChoices = [];
+          PS.room.sendDirect = command => sentChoices.push(command);
+        });
+        await popup.evaluate(() => {
+          fixtureReports.length = 0;
+          document.querySelector('#structured-bot').checked = true;
+        });
+        const opening = fixture();
+        await loadRequest(opening);
+        await popup.waitForFunction(() => document.querySelector('#decision-status').textContent === 'Dragval · tur 2' &&
+          !document.querySelector('#autoplay').disabled);
+        await (bot ? botButton.evaluate(button => button.click()) : clickSolve());
+        const firstChoice = await observedReport(3);
+        const checkAdvice = () => popup.waitForFunction(() =>
+          document.querySelector('#result').textContent.includes('Liganätets uppskattning'));
+        await checkAdvice();
+        if (bot) await page.waitForFunction(choice => sentChoices[0] === '/choose ' + choice + '|3', firstChoice);
+        await loadRequest(fixture(firstChoice));
+        const nextChoice = await observedReport(4);
+        await checkAdvice();
+        if (bot) await page.waitForFunction(choice => sentChoices[1] === '/choose ' + choice + '|4', nextChoice);
+        else assert.deepEqual(await commands(), []);
+      }
+      console.log(JSON.stringify({ hostedObservedPolicy: true, solvesAndAutoplays: true, nextRequest: true }));
+    }
   }
 
   await page.goto(replay);

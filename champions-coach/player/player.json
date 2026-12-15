@@ -1,0 +1,45 @@
+{
+  "profile": {
+    "name": "S27-Search",
+    "preview": "P2",
+    "history": 24,
+    "temperature": 0,
+    "previewTemp": 0,
+    "guard": true,
+    "damage": true,
+    "champions": true,
+    "benchUpdates": true
+  },
+  "model": "5c755c3d89e1b5388b50325c9e0904ad40fce403674884a5332b32d90b71ed06",
+  "preview": "d21c7a8cef6c29ff709a03e821749570b77880e018bdd5427015ef73cc03a94c",
+  "frozen": {
+    "S27-Search": {
+      "path": "player/moves.pt",
+      "kind": "context",
+      "hash": "5c755c3d89e1b5388b50325c9e0904ad40fce403674884a5332b32d90b71ed06"
+    },
+    "P2": {
+      "path": "player/preview.pt",
+      "kind": "preview",
+      "hash": "d21c7a8cef6c29ff709a03e821749570b77880e018bdd5427015ef73cc03a94c"
+    }
+  },
+  "rating": {
+    "name": "S27-Search",
+    "kind": "context",
+    "score": 0.6210443037974683,
+    "elo": 1100.405269088247,
+    "ci": [
+      1092.4624597358525,
+      1108.272102005589
+    ],
+    "gapCI": [
+      0.0,
+      0.0
+    ],
+    "hash": "5c755c3d89e1b5388b50325c9e0904ad40fce403674884a5332b32d90b71ed06"
+  },
+  "n": 2528,
+  "rank": 1,
+  "clear": false
+}

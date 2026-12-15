@@ -6,7 +6,7 @@ import { searchOneTurn } from '../champions-coach/src/simulator';
 import { enumerateChoices, enumerateReplacements } from '../champions-coach/src/choices';
 import { TeamValidator } from '../champions-coach/node_modules/pokemon-showdown/dist/sim/team-validator.js';
 import { format, officialCapture, ownRequest, publicProtocol, readObservation, version } from './extension/protocol.mjs';
-import { continueFromObservation, observedMega, openingPrefix, type ReconstructionDiagnostics } from './observed-turns';
+import { continueFromObservation, observedMega, openingPrefix, type ReconstructionDiagnostics, type ReconstructionProfile } from './observed-turns';
 import { chooseExpectedMove, moveCoverage, moveDecisionSeed, probeMoveAlternatives } from './move-ranking';
 import { damageShortlist } from './damage-shortlist';
 import { neuralDecision, type NeuralAdvice } from './neural-advice';
@@ -190,6 +190,7 @@ function openingBattles(side: Side, own: Set[], opponent: Set[], observation: Ob
 
 export function recommend(model: Model, raw: unknown, context: Parameters<typeof readObservation>[1], checkpoint?: ObservationCheckpoint,
   options?: { reconstructionMs: number; allowPartialReconstruction: boolean; damageShortlist?: boolean; searchMs?: number;
+    reconstructionProfile?: ReconstructionProfile; pruneMismatchingDamage?: boolean;
     keepProgress?: boolean; prepare?: (candidates: Candidate[]) => void; neural?: NeuralAdvice; onSearch?: Parameters<typeof searchOneTurn>[0]['onProgress'];
     probability?: { budgetMs: number; onReady?: () => void; onProgress?: (progress: ProbabilityReport, cutoff: ReturnType<typeof readObservation>['cutoff']) => void } }) {
   const started = performance.now();
@@ -212,6 +213,7 @@ export function recommend(model: Model, raw: unknown, context: Parameters<typeof
     return { status: 'unmatched', reason: 'Coachen behöver ett verifierat val av fyra Pokémon', cutoff };
   }
   const validator = new TeamValidator(formatid);
+  const profile = options?.reconstructionProfile;
   for (const team of [model.own, ...model.hypotheses.map(row => row.opponent)]) {
     if (team.some(set => !set.evs || !set.ability || !set.nature || typeof set.item !== 'string' || set.moves.length !== 4)) {
       throw new Error('Lokala hypoteser behöver kompletta set');
@@ -223,6 +225,7 @@ export function recommend(model: Model, raw: unknown, context: Parameters<typeof
     const [, event, side, details] = line.split('|');
     return event === 'poke' && side === other(model.side) ? [details.split(',')[0]] : [];
   });
+  if (profile) profile.validationMs += performance.now() - started;
   const hasReplay = (hypothesis: Hypothesis): hypothesis is Scenario =>
     Array.isArray(hypothesis.seed) && Array.isArray(hypothesis.history);
   const observedModel = phase !== 'teampreview' && !model.hypotheses.some(hasReplay);
@@ -233,7 +236,7 @@ export function recommend(model: Model, raw: unknown, context: Parameters<typeof
   const observedOpening = opening?.length === observation.events.length;
   let reconstructionIncomplete = false;
   const deadline = started + Math.min(options?.reconstructionMs ?? 5_000, options?.probability?.budgetMs ?? Infinity);
-  const diagnostics: ReconstructionDiagnostics = { prefix: 0, unsupported: 0, choices: 0, outcomes: 0 };
+  const diagnostics: ReconstructionDiagnostics = { prefix: 0, unsupported: 0, choices: 0, outcomes: 0, profile };
   let ownRequestMismatches = 0;
   let openingCandidates = 0;
   const observedOwn = observedGenders(model.own, model.side, observation.events);
@@ -246,7 +249,9 @@ export function recommend(model: Model, raw: unknown, context: Parameters<typeof
       reconstructionIncomplete = true;
       return [];
     }
-    const states = continueFromObservation(battle, observation.events, deadline, diagnostics, options?.keepProgress);
+    if (profile) profile.worlds++;
+    const states = continueFromObservation(battle, observation.events, deadline, diagnostics, options?.keepProgress,
+      options?.pruneMismatchingDamage);
     if (!states) {
       reconstructionIncomplete = true;
       return [];
@@ -264,7 +269,9 @@ export function recommend(model: Model, raw: unknown, context: Parameters<typeof
   const cold = () => model.hypotheses.flatMap(hypothesis => {
     const observedHypothesis = { ...hypothesis, opponent: observedGenders(hypothesis.opponent, other(model.side), observation.events) };
     if (opening) {
+      const before = profile ? performance.now() : 0;
       const openings = openingBattles(model.side, observedOwn, observedHypothesis.opponent, observation, opening);
+      if (profile) profile.openingMs += performance.now() - before;
       openingCandidates += openings.length;
       return openings.flatMap(({ battle, reserves }) => extend(battle,
         { ...observedHypothesis, weight: hypothesis.weight / openings.length }, JSON.stringify([hypothesis.id, ...reserves])));
@@ -279,9 +286,12 @@ export function recommend(model: Model, raw: unknown, context: Parameters<typeof
     const battle = modelBattle({ ...model, own: observedOwn }, { ...hypothesis, opponent: observedHypothesis.opponent });
     return matches(battle) ? [{ hypothesis: observedHypothesis, battle }] : [];
   });
+  if (profile && useCheckpoint) profile.reused++;
   const reused = useCheckpoint ? cached.candidates.flatMap(({ battle, hypothesis }) =>
     extend(Battle.fromJSON(structuredClone(battle.toJSON())), hypothesis, hypothesis.id)) : [];
-  let compatible = reused.length || reconstructionIncomplete ? reused : cold();
+  const needsCold = !reused.length && !reconstructionIncomplete;
+  if (profile && needsCold) profile.cold++;
+  let compatible = needsCold ? cold() : reused;
   reconstructionIncomplete ||= performance.now() >= deadline;
   if (options?.keepProgress && !options.probability && compatible.length > 96) {
     compatible = compatible.sort((a, b) => b.hypothesis.weight - a.hypothesis.weight).slice(0, 96);
@@ -307,8 +317,10 @@ export function recommend(model: Model, raw: unknown, context: Parameters<typeof
   }
   if (observedModel && checkpoint && !reconstructionIncomplete && !diagnostics.limited &&
       cutoff.requestId !== null && (!cached || cached.requestId < cutoff.requestId)) {
+    const before = profile ? performance.now() : 0;
     checkpoint.latest = { model, events: observation.events, requestId: cutoff.requestId, candidates: compatible.map(({ battle, hypothesis }) =>
       ({ hypothesis, battle: Battle.fromJSON(structuredClone(battle.toJSON())) })) };
+    if (profile) profile.cacheMs += performance.now() - before;
   }
   if (options?.prepare) {
     options.prepare(compatible);
