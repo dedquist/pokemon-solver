@@ -23,3 +23,17 @@ Enbart den främst placerade egna fristående CTS-policyn och dess lagvalsnät d
 ## Installation och integritet
 
 Startaren använder en separat miljö i `.runtime` och installerar Showdown under `champions-coach/node_modules`. Den kör ingen träningsliga. Modellfilerna innehåller inferensvikter och nätkonfiguration. Inga matchloggar, privata lag, träningssparpunkter eller externa vikter ingår. Lokala körningar och loggar ska hållas utanför Git. För lokala experiment finns mer i [coachens dokumentation](champions-coach/README.md) och [tilläggets tekniska dokumentation](champions-showdown-local/README.md).
+
+## Medföljande version
+
+S27-Search och P2 fick 1 100,4 lokal Elo (95 % KI 1 092,5–1 108,3) och 62,10 % matchpoäng i CTS med maxval från nätet. Serien omfattade 80 varianter och 202 240 slutförda matcher. Tvåan S25-Search fick 1 099,5. Skillnaden är statistiskt osäker. Namnet Search avser modellversionen. Den här mätningen gäller dragpolicyn utan trädsökning.
+
+Om motståndarens faktiska öppna lagblad finns före första turen används det vid lagval och drag. En delningsfråga eller ett eget lagblad aktiverar inte OTS. Detta är experimentellt. CTS-rankningen gäller inte OTS. Den separata OTS-piloten ersätter inte den medföljande spelaren.
+
+## Lokala forskningsjobb
+
+Spelaren ovan behöver inga träningsdata. Forskningsverktygen kräver lokala, hashkontrollerade modellfiler och matchscheman som inte ingår i distributionen. Kör från `champions-coach`. Kön kräver Windows. Lägg till pass med `python tools/training_queue.py add --mode OTS --seed 811573 --count 64 --offset 160`. Använd ett nytt frö per pass och ange eventuellt `--parent 1` för att fortsätta ett färdigt pass i samma läge. Alternativet `--mode CTS` ger slutna lagblad.
+
+Starta en arbetare med `python tools/training_queue.py work --device cuda`. Den kör tills kön är tom eller stoppas. Använd `status`, `pause` och `resume` för att följa, pausa och fortsätta. Insamlingen sparas per 16 matcher. En avbruten optimering börjar om från förälderns vikter på samma insamlade data. Efter fel, kontrollera jobbets run.log, rätta orsaken, kör `retry --id 2` med rätt nummer och starta arbetaren igen.
+
+För nya kompatibla CTS-modeller kör `python tools/elo_guest.py MODELLNAMN` mot den frysta referensgruppen. För OTS används ett separat speglat test. Varken kö eller test byter spelmodell automatiskt.

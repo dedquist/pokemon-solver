@@ -1,6 +1,7 @@
 /** Offline CTS advisory API. Its only sources of battle state are a player's
  * request, public protocol and an optionally confirmed previous own preview.
  * Never writes a command to a battle server. */
+import { otsInput } from '../ots_input';
 import type { Player } from '../../src/choices';
 import { type View, type OwnRequest, uncertainRequest } from './menu';
 import { clientView, requestMenu } from './requests';
@@ -13,13 +14,13 @@ import type { Ask } from './service';
 
 export type Profile={name:string;preview:string;history:number;temperature:number;previewTemp:number;
   damage?:boolean;search?:Search;guard?:boolean;champions?:boolean;benchUpdates?:boolean};
-export type Decision=View&{room:string;turn:number;requestId:number;team?:string};
+export type Decision=View&{sheet?:string;room:string;turn:number;requestId:number;team?:string};
 type Key=Pick<Decision,'room'|'side'|'requestId'|'turn'>;
 export type Answer=Key&{token:string;command:string;first:string;count:number;ms:number;positionValue?:number;
   uncertain:boolean;stage:'quick'|'final';mode:string;reason?:string};
 type Room={requestId:number;turn:number;token:string;log:string[];old:Set<string>;
   preview?:OwnRequest;memory?:Memory;menu:string[];deadline:number};
-const allowed=['room','turn','side','requestId','request','log','team'];
+const allowed=['room','turn','side','requestId','request','log','team','sheet'];
 function validate(input:Decision){
   if(Object.keys(input).some(n=>!allowed.includes(n))||!input.room||typeof input.room!=='string'||input.room.length>256||
      !Number.isSafeInteger(input.turn)||input.turn<0||!Number.isSafeInteger(input.requestId)||input.requestId<0||
@@ -92,6 +93,7 @@ export class AdviceSession {
       if(stage==='final')done=true;
       emit(answer);
     };
+    if(q.sheet!==undefined&&(typeof q.sheet!=='string'||!q.sheet||this.profile.search))throw Error('Unsupported OTS request');
     let observed=false;
     const ask:Ask=async (model,input)=>{
       if(!current())throw Error('Expired request');
@@ -115,7 +117,7 @@ export class AdviceSession {
         output(first,'final','policy-reserve','search-error');
       }finally{if(timer!==undefined)clearTimeout(timer)}
     }else{
-      const input=commands.length===1?null:preview?previewPosition(q):buildFeatures(q,commands,this.catalog,history,this.profile.champions,this.profile.benchUpdates).input;
+      const input=commands.length===1?null:q.sheet?otsInput(q,commands,q.sheet,this.profile):preview?previewPosition(q):buildFeatures(q,commands,this.catalog,history,this.profile.champions,this.profile.benchUpdates).input;
       const key=preview?this.profile.preview:name, temp=preview?previewTemp:temperature;
       const draw=randomAt(decisionSeed,0,410139);
       let answer=input?await ask(key,input):{logits:[0]};

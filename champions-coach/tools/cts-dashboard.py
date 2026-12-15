@@ -356,11 +356,37 @@ def campaign_status(directory):
                 differences=differences, scores=scores, validations=validations, series=series)
 
 
+def queue_summary(directory):
+    import sqlite3
+    root=directory.parent/'training-queue'
+    file=root/'queue.sqlite'
+    if not file.exists():return None
+    try:
+        from contextlib import closing
+        with closing(sqlite3.connect(file.as_uri()+'?mode=ro',uri=True,timeout=.2)) as db:
+            rows=[]
+            for job,mode,count,state,parent in db.execute("SELECT id,mode,count,state,parent FROM jobs ORDER BY id DESC LIMIT 50"):
+                run=root/str(job)
+                prog=run/'progress.json'
+                end=run/'complete.json'
+                rows.append(dict(job=job,mode=mode,count=count,state=state,parent=parent,
+                    done=json.loads(prog.read_bytes())['done'] if prog.exists() else 0,
+                    games=json.loads(end.read_bytes())['games'] if end.exists() else None))
+            checks=[]
+            for file in sorted((directory.parent/'cts2').glob('OtsCheck-*/result.json')):
+                data=json.loads(file.read_bytes())
+                checks.append({key:data[key] for key in ('job','complete','mean','ci','rejected')})
+            return dict(paused=(root/'PAUSE').exists(),jobs=list(reversed(rows)),ots=checks,
+                blocked=(directory.parent/'cts2/Round01/running.pid').exists())
+    except (ValueError,KeyError,OSError,sqlite3.Error):return None
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("--port", type=int, default=47844)
     args = parser.parse_args()
+    from elo_board import Board
+    board=Board(args.directory.parent/'cts2').start()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -369,7 +395,7 @@ if __name__ == "__main__":
                 mime = "text/html; charset=utf-8"
             elif self.path == "/api/cts2":
                 try:
-                    body = json.dumps(campaign_status(args.directory), allow_nan=False).encode()
+                    body = json.dumps(dict(campaign_status(args.directory),elo=board.snapshot,trainingQueue=queue_summary(args.directory.resolve())), allow_nan=False).encode()
                 except (OSError, KeyError, ValueError):
                     self.send_error(503)
                     return

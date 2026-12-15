@@ -14,6 +14,10 @@ const {readSplit}=await tool('schedule'),{make,advance,seats}=await tool('policy
 const room='battle-'+officialFormatId+'-'+Date.now();
 const source={capture:officialCapture,tab:officialCapture,room};
 const b=portable?start(fixturesModel.own,fixturesModel.hypotheses[0]!.opponent,'p1',[1,2,3,4]):make(readSplit('S2-smoke','dev')[2]);
+const ots=Bun.env.TEST_OTS==='1';
+const n=b.log.length;
+if(ots)b.showOpenTeamSheets();
+const shared=b.log.splice(n);
 const counts:Record<string,number>={};
 let first:any;
 for(let requestId=1;requestId<=100&&!b.ended;requestId++){
@@ -22,12 +26,13 @@ for(let requestId=1;requestId<=100&&!b.ended;requestId++){
     if(!b[side].requestState)continue;
     const {log,request}=view(b,side);
     const lines=log.map((s:string)=>s.startsWith('|tier|')?'|tier|'+format:s);
+    if(ots)lines.splice(lines.findLastIndex((line:string)=>line.startsWith('|poke|'))+1,0,...shared);
     const cutoff={requestId,through:lines.length,turn:b.turn};
     const input={source,version,side,lines,cutoff,own:{source,side,...cutoff,request:{...request,rqid:requestId}}};
     const auto=side==='p2';
     const ask=()=>requestTrainingAdvice(input,true,transport,undefined,[],{neural:true,finalOnly:auto,policy:auto?'auto':''});
     const report=await ask();
-    if(!report.policyLabel?.startsWith('Auto')||report.status!=='complete'||report.cutoff.requestId!==requestId||
+    if(!report.policyLabel?.endsWith(ots?'OTS':'CTS')||!report.policyLabel?.startsWith('Auto')||report.status!=='complete'||report.cutoff.requestId!==requestId||
        report.cutoff.turn!==b.turn||tryChoice(b[side],report.recommendation.protocol))throw Error(JSON.stringify(report).slice(0,350));
     if(requestId===1&&!auto){
       first=ask;

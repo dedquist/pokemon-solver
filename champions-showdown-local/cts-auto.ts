@@ -89,7 +89,7 @@ function launch(root:string,python:string,pick:Pick){
   return {pick,ready,stop:()=>child.kill(),async decide(s:State){
     await ready;
     const room=crypto.randomUUID(),side=s.side,requestId=s.cutoff.requestId;
-    await send({room,side,requestId,turn:s.cutoff.turn,log:s.events,
+    await send({room,side,requestId,turn:s.cutoff.turn,log:s.events,sheet:s.opponentSheet||undefined,
       request:{...s.request,teamPreview:s.request!.mode==='teampreview'}});
     const a=await next();
     if(a.room!==room||a.side!==side||a.turn!==s.cutoff.turn||a.requestId!==requestId||
@@ -152,7 +152,7 @@ export function autoCoach(run:string,python:string){
         })]);
         check();
         return {status:'complete',structuredPolicy:true,observedPolicy:true,cutoff:s.cutoff,
-          phase:s.request!.mode,policyLabel:(selected?'CTS':'Auto')+' · '+pick.name+' · P2',neuralGeneration:pick.generation,
+          phase:s.request!.mode,policyLabel:(selected?'Vald':'Auto')+' · '+pick.name+' · P2 · '+(s.opponentSheet?'OTS':'CTS'),neuralGeneration:pick.generation,
           recommendation:{protocol,label:protocol}};
       }catch(e){stop();check();console.warn('CTS auto unavailable',String(e));return}
       finally{clearTimeout(timer)}

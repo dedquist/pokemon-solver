@@ -66,7 +66,7 @@ details{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}summar
 </style>
 </head>
 <body>
-<header class="top"><nav class="shell" aria-label="Dashboard"><a href="#oversikt">Pokémon Solver</a><div class="navlinks"><a href="#oversikt">Översikt</a><a href="#utveckling">Utveckling</a><a href="#benchmark">Benchmarks</a></div></nav></header>
+<header class="top"><nav class="shell" aria-label="Dashboard"><a href="#oversikt">Pokémon Solver</a><div class="navlinks"><a href="#oversikt">Översikt</a><a href="#elo">Elo</a><a href="#utveckling">Utveckling</a><a href="#benchmark">Benchmarks</a></div></nav></header>
 <main class="shell" id="oversikt">
 <div class="hero"><div><h1>Träning och matchtester</h1><p class="context">Lokal · Reg M-D · Slutna lagblad</p></div><div class="pill" id="phase" role="status">Hämtar träningsstatus</div></div>
 <section class="panel" id="overnight" aria-labelledby="overnight-title">
@@ -87,6 +87,23 @@ details{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}summar
 <div id="concurrent"></div>
 <details id="campaignHistory" hidden><summary>Tidigare steg och tidsåtgång</summary>
 <div class="table-wrap"><table><thead><tr><th>Pass</th><th>Fas</th><th class="num">Förlopp</th><th class="num">Tid</th></tr></thead><tbody id="campaignRows"></tbody></table></div></details>
+</section>
+<section class="panel wide" id="queue" hidden>
+<div class="heading"><h2>Träningskö</h2><span id="queueState" class="note"></span></div>
+<p id="otsChecks" class="note"></p>
+<div class="table-wrap"><table><thead><tr><th>Pass</th><th>Lagblad</th><th>Startmodell</th><th>Status</th><th class="num">Matcher</th></tr></thead><tbody id="queueRows"></tbody></table></div>
+</section>
+<section class="panel wide" id="elo" hidden>
+<div class="heading"><h2>Lokal Elo</h2><span class="pill" id="eloPhase"></span></div>
+<p class="note" id="eloNote"></p>
+<div class="heading"><label>Modell <select id="eloSelect"></select></label><strong id="eloFocus"></strong></div>
+<svg id="eloGraph" viewBox="0 0 720 190" role="img" aria-label="Lokal Elo efter varje omgång" style="width:100%;display:block"></svg>
+<p class="note" id="eloCaption"></p>
+<details><summary>Modellutveckling över tid</summary>
+<svg id="eloVersions" viewBox="0 0 720 190" role="img" aria-label="Modellernas Elo efter sparningstid" style="width:100%;display:block"></svg>
+<p class="note">Varje punkt är en egen modell vid lokal sparningstid. Nyare gästmodeller visas vid testtillfället mot den frysta gruppen. Välj en punkt för att se modellen ovan.</p></details>
+<div class="heading"><input type="search" id="eloQuery" aria-label="Sök modell" placeholder="Sök bland modeller…" style="background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:8px;padding:9px"><span id="eloCount" class="note"></span></div>
+<div class="table-wrap" style="max-height:405px;overflow:auto"><table><thead style="position:sticky;top:0;background:var(--panel)"><tr><th>#</th><th>Modell</th><th class="num">Elo</th><th class="num">95 % KI</th><th class="num">Poäng</th><th class="num">Spegelpar</th></tr></thead><tbody id="eloRows"></tbody></table></div>
 </section>
 <section class="panel wide" id="changes" hidden>
 <div class="heading"><h2>Förändring mot fryst referens</h2><label class="note">Matchprov <select id="arenaFilter"><option value="">Senaste slutförda</option></select></label></div>
@@ -225,7 +242,92 @@ el('openFilter').addEventListener('change',renderOpen);
  el('strongPairs').addEventListener('click',()=>{el('openFilter').value='fixed';renderOpen()});
  el('samePairs').addEventListener('click',()=>{el('openFilter').value='ladder';renderOpen()});
  el('latestProbe').addEventListener('click',()=>{el('openFilter').value='';renderOpen()});
+let eloData,eloKey;
+function updateElo(d){
+ if(!d||JSON.stringify(d._key)===eloKey)return;
+ eloKey=JSON.stringify(d._key);eloData=d;el('elo').hidden=false;
+ const last=d.history.at(-1),select=el('eloSelect'),previous=select.value;
+ select.replaceChildren(...d.rows.map(r=>new Option(r.name,r.name)));
+ if(d.rows.some(r=>r.name===previous))select.value=previous;
+ el('eloPhase').textContent=(d.final?'Slutresultat':'Preliminärt')+' · '+last.round+' / '+d.planned;
+ el('eloNote').textContent=d.id+' · Alla mot alla · '+(d.final?'95 % KI från omsampling av spegelpar.':'Justering för vilka motståndare som hittills mötts. 95 % KI kommer efter slutkontroll.');
+ renderElo();
+}
+function renderElo(){
+ const d=eloData;if(!d)return;
+ const a=d.rows.find(r=>r.name===el('eloSelect').value)??d.rows[0];
+ const fmt=x=>x.toLocaleString('sv-SE',{minimumFractionDigits:1,maximumFractionDigits:1});
+ const ci=r=>r.ci?r.ci.map(Math.round).join('–'):'–';
+ el('eloFocus').textContent='#'+(d.rows.indexOf(a)+1)+' · '+fmt(a.elo)+' Elo · '+pct(a.score);
+ const guest=a.index===null;
+ el('eloCaption').textContent=guest?'Gästmodell mot den frysta gruppen. KI gäller med fasta referensvärden.':'X-axeln visar slutförda omgångar. Varje punkt är en ny skattning av samma frysta modell. Gruppens snitt är 1 000 Elo.';
+ el('eloGraph').hidden=guest;el('eloGraph').style.display=guest?'none':'block';
+ const points=guest?[[1,a.elo,a.time]]:d.history.map(h=>[h.round,h.elo[a.index],h.time]);
+ const values=points.map(p=>p[1]),lo=Math.floor((Math.min(...values)-6)/10)*10,hi=Math.ceil((Math.max(...values)+6)/10)*10;
+ const x=i=>58+638*(i-1)/Math.max(1,d.planned-1),y=v=>156-135*(v-lo)/(hi-lo);
+ const svg=el('eloGraph');svg.replaceChildren();
+ function add(tag,attrs,t,parent=svg){
+   const e=document.createElementNS(svg.namespaceURI,tag);
+   for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);
+   if(t!==undefined)e.textContent=t;parent.append(e);return e;
+ }
+ const label={fill:'currentColor','font-size':13};
+ for(let i=0;i<=3;i++){
+   const v=lo+i*(hi-lo)/3;
+   add('line',{x1:58,x2:696,y1:y(v),y2:y(v),stroke:'var(--line)'});
+   add('text',{...label,x:48,y:y(v)+4,'text-anchor':'end'},Math.round(v));
+ }
+ for(let i=0;i<=5;i++){const j=1+Math.round(i*(d.planned-1)/5);add('text',{...label,x:x(j),y:179,'text-anchor':'middle'},j)}
+ add('polyline',{points:points.map(([i,v])=>x(i)+','+y(v)).join(' '),fill:'none',stroke:'var(--mint)','stroke-width':2.5});
+ for(const [i,v,t] of points){
+   const dot=add('circle',{cx:x(i),cy:y(v),r:i===points.at(-1)[0]?5:3,fill:'var(--mint)'});
+   add('title',{},'Omgång '+i+' · '+fmt(v)+' Elo · '+stamp(t),dot);
+ }
+ const dates=d.rows.filter(r=>r.time).sort((a,b)=>a.time-b.time),timeline=el('eloVersions');
+ timeline.replaceChildren();
+ if(dates.length){
+   const first=dates[0].time,last=dates.at(-1).time,low=Math.floor(Math.min(...dates.map(r=>r.elo))/50)*50,high=Math.ceil(Math.max(...dates.map(r=>r.elo))/50)*50;
+   const tx=t=>58+(t-first)*638/Math.max(1,last-first),ty=v=>155-(v-low)*136/Math.max(1,high-low);
+   for(let i=0;i<5;i++){
+     const v=low+i*(high-low)/4,t=first+i*(last-first)/4;
+     add('line',{x1:58,x2:696,y1:ty(v),y2:ty(v),stroke:'var(--line)'},undefined,timeline);
+     add('text',{...label,x:48,y:ty(v)+4,'text-anchor':'end'},Math.round(v),timeline);
+     add('text',{...label,x:tx(t),y:179,'text-anchor':'middle'},new Date(t*1000).toLocaleDateString('sv-SE',{day:'numeric',month:'short'}),timeline);
+   }
+   for(const r of dates){
+     const dot=add('circle',{cx:tx(r.time),cy:ty(r.elo),r:a===r?6:4,fill:r===a?'white':'var(--mint)',cursor:'pointer'},undefined,timeline);
+     add('title',{},r.name+' · '+fmt(r.elo)+' Elo · '+stamp(r.time),dot);
+     dot.onclick=()=>{el('eloSelect').value=r.name;renderElo()};
+   }
+ }
+ const q=el('eloQuery').value.toLowerCase().trim(),body=el('eloRows');body.replaceChildren();
+ d.rows.forEach((r,i)=>{
+   if(!r.name.toLowerCase().includes(q))return;
+   const tr=row(body,[i+1,'',fmt(r.elo),ci(r),pct(r.score),num(r.n)],[2,3,4,5]);
+   const b=document.createElement('button');b.type='button';b.textContent=r.name;
+   b.style.cssText='font:inherit;background:none;border:0;color:inherit;cursor:pointer;padding:0;text-decoration:underline';
+   b.onclick=()=>{el('eloSelect').value=r.name;renderElo()};tr.cells[1].append(b);
+   if(r.name===a.name)tr.style.color='var(--mint)';
+ });
+ el('eloCount').textContent=body.rows.length+' av '+d.rows.length+' modeller';
+}
+el('eloSelect').onchange=renderElo;
+el('eloQuery').oninput=renderElo;
 function showCampaign(data){
+ updateElo(data.elo);
+ const q=data.trainingQueue;
+ el('queue').hidden=!q?.jobs?.length;
+ if(q?.jobs?.length){
+   const queue=el('queueRows');queue.replaceChildren();
+   el('otsChecks').textContent=(q.ots||[]).map(r=>'OTS · Pass #'+r.job+' mot S27-Search · '+pct(r.mean)+' · 95 % KI '+r.ci.map(pct).join('–')+' · '+num(r.complete)+' spegelpar · '+r.rejected+' bortfall').join(' / ');
+   const running=q.jobs.some(j=>j.state==='running');
+   el('queueState').textContent=q.paused?'Paus begärd':q.blocked?'Väntar på Elo-serien':running?'Tränar':q.jobs.every(j=>j.state==='done')?'Klar':'Väntar på körning';
+   for(const j of q.jobs){
+     const phase=({done:'Klar',queued:'Köad',failed:'Fel',running:j.done<j.count?'Självspel':'Träning'})[j.state]??j.state;
+     row(queue,['#'+j.job,j.mode==='OTS'?'Öppet':'Slutet',j.parent?'Pass #'+j.parent:'S27-Search',phase,num(j.games??j.done)+' / '+num(j.count)],[4]);
+   }
+ }
+
  const s=data.current;
  seriesRows=data.series||[];deltaRows=data.differences;ladder=data.ladder||[];fixed=data.fixed||[];
  optionsFor('arenaFilter',[...seriesRows.map(r=>[r.id,r.id+' · '+seriesLabel(r)]),['history','Äldre prov'],['*','Alla prov']]);
@@ -237,15 +339,22 @@ function showCampaign(data){
  el('trainingTotal').hidden=true;el('nextTraining').hidden=true;
  el('overnight-title').textContent=s.label+' · '+s.phase;
  el('previewInfo').textContent=s.preview||(s.label.startsWith('R2')?'CTS · fryst lagval 3092':'CTS · '+(s.unit||'lokal körning'));
- const stale=!s.finished&&!s.paused&&!s.failed&&Date.now()/1000-s.updated>300;
+ const robin=s.phase==='CTS · alla mot alla'||s.preview?.includes('mirrored pairs per matchup');
+ const models=robin?Number(s.metrics?.find(([k])=>k==='Varianter')?.[1]):0;
+ const perSeed=models>0?models/2:1;
+ const age=Math.max(0,Date.now()/1000-s.updated);
+ const cadence=models&&s.done?s.seconds*64/s.done:0;
+ const stale=!s.finished&&!s.paused&&!s.failed&&age>(models?Math.max(720,2.5*cadence):300);
+ if(models)el('previewInfo').textContent=models+' modeller · '+num(s.total/(models-1))+' spegelpar per möte';
  statusPill('phase',s.failed?'Avbrutet':s.paused?'Pausat':s.finished?'Steg klart':stale?'Väntar på ny sparning':'Pågår',stale||s.paused||s.failed);
  const bar=el('nightBar');bar.hidden=false;bar.max=Math.max(s.total,1);bar.value=s.done;
  const fraction=Math.min(1,s.done/Math.max(1,s.total));
- el('overnightStatus').textContent=num(s.done)+' av '+num(s.total)+' '+(s.unit||'')+' · '+pct(fraction);
- const eta=s.seconds&&s.done>=16&&!s.finished&&!s.paused&&!s.failed&&!stale&&fraction<1?' · Beräknad tid kvar i fasen '+duration(s.seconds*(1/fraction-1)):'';
+ el('overnightStatus').textContent=num(s.done*perSeed)+' av '+num(s.total*perSeed)+' '+(s.unit||'')+' · '+pct(fraction);
+ const remaining=s.seconds*(1/fraction-1)-(models?age:0);
+ const eta=s.seconds&&s.done>=16&&!s.finished&&!s.paused&&!s.failed&&!stale&&fraction<1?' · Beräknad tid kvar '+duration(Math.max(0,remaining)):'';
  el('nightDetail').textContent='Sparat '+stamp(s.updated)+(s.seconds?' · Aktiv tid '+duration(s.seconds):'')+(Math.abs(s.wall-s.seconds)>45?' · Förfluten tid '+duration(s.wall):'')+eta;
  const metrics=el('campaignMetrics');metrics.replaceChildren();
- const info=s.metrics??(s.branches!==undefined?[['Källmatcher',s.attempted],['Simulerade grenar',s.branches],['Ändrat urval',s.changed],['Återanvända nätsvar',s.hits]]:[]);
+ const info=models?[['Sparade matcher',s.done*models],['Kompletta omgångar',Math.floor(s.complete*(models-1)/s.total)],['Beslut',s.decisions],['Avbrutna matcher',Object.values(s.rejected??{}).reduce((a,b)=>a+b,0)]]:s.metrics??(s.branches!==undefined?[['Källmatcher',s.attempted],['Simulerade grenar',s.branches],['Ändrat urval',s.changed],['Återanvända nätsvar',s.hits]]:[]);
  metrics.hidden=!info.length;metrics.style.display=info.length?'grid':'none';
  for(const [name,value] of info){
   const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
