@@ -7,7 +7,8 @@ import { battleSeed, previewChoices, scramble } from './paired-match';
 import { formatid, type Entry } from './training-pool';
 
 export type Position = ReturnType<ReturnType<typeof eliteEncoder>>;
-export type Job = { id: number; seed: number; teams: [Entry[], Entry[]]; models: [string, string]; train: boolean };
+export type MatchMode = { train: true; candidateSide: Player } | { train: false };
+export type Job = { id: number; seed: number; teams: [Entry[], Entry[]]; models: [string, string] } & MatchMode;
 type Decision = Position & { selected: number; side: Player };
 export type Game = { score: number | null; rows: (Omit<Decision, 'side'> & { y: number })[] };
 const sides = ['p1', 'p2'] as const;
@@ -90,7 +91,8 @@ self.onmessage = async ({ data }: MessageEvent<{ priors: SmogonSet[] } | { job: 
       resolve(data.logits);
     } else {
       const games = [];
-      for (const side of sides) games.push(await game(data.job, side));
+      const candidateSides = data.job.train && data.job.candidateSide ? [data.job.candidateSide] : sides;
+      for (const side of candidateSides) games.push(await game(data.job, side));
       self.postMessage({ games });
     }
   } catch (error) {

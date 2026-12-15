@@ -324,14 +324,28 @@ körmappen pausar efter pågående block. Körmappen låses av en ligaprocess.
 Flytta en kvarvarande `running.pid` åt sidan efter en oväntad avstängning
 först när både ligaprocessen och dess träningsbarn har avslutats.
 
-Modellen tränar på speglade Showdown-matcher mot frysta versioner och
-exponentbaslinjer. Matchutfallet tränar värdehuvudet. Policyträningen ger
-högre vikt åt drag från vinnande matcher. Arenan använder andra arter
-och frön än träningsmatcherna. Båda sidor har samma sökbudget om noll
-simulerade framtida noder. Provet mäter dragpolicyn i hela matcher.
+Modellen tränar på speglade Showdown-matcher. Av 36 utvecklingspar går 22
+till senaste eller regerande nät, sex till exponentbaslinjerna och åtta
+till upp till tre frysta nät utvalda från olika delar av historiken.
+De övriga 12 paren används för validering. Matchutfallet tränar
+värdehuvudet. Policyträningen ger högre vikt åt drag från vinnande matcher.
 
-Arenan sparas efter varje block och räknar turbegränsade matcher som
-osäkra. En kandidat blir ligans referens när den nedre konfidensgränsen
-överstiger 52 procent. Stopp kräver fyra följande oberoende kandidattest
-med tillräcklig budget och en övre konfidensgräns under 52 procent.
+Arenan börjar med 32 par mot regerande nät och 32 mot vardera
+exponentbaslinjen. Var tionde generation, och kandidater som når minst
+55 procent mot regerande nät samt 40 procent mot båda baslinjerna i
+sållningen, får en separat bekräftelsearena med nya frön. Den använder
+512 par mot regerande nät och 64 vardera mot baslinjerna och upp till
+tre historiska modeller. Vid ändrat grundvärde för arenapar skalas
+budgeten enligt samma förhållanden. Bara bekräftelsearenan kan främja
+en kandidat eller bidra till att stoppa ligan.
+
+Båda teststegen använder arter utanför träningsurvalet. Båda sidor har
+samma sökbudget om noll simulerade framtida noder. Provet mäter
+dragpolicyn i hela matcher. Arenan sparas efter varje block och räknar
+turbegränsade matcher som osäkra. En kandidat blir referens när den
+nedre konfidensgränsen mot den regerande modellen överstiger 52 procent
+och övriga referenser inte visar en säker försämring under 45 procent.
+Stopp kräver fyra bekräftelsetest i följd med tillräcklig budget och en
+övre konfidensgräns under 52 procent. Befintliga påbörjade arenor från
+före ändringen slutförs med sin ursprungliga budget och sina frön.
 Alla modeller och körfiler sparas lokalt under `runs/`.

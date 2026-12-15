@@ -1,18 +1,20 @@
-import { fileURLToPath } from 'node:url';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { PRNG } from 'pokemon-showdown';
 import { buckets, eliteSchema, scalars, tokenFields } from '../src/elite-observation';
 import { loadSmogonPriors, type SmogonSet } from '../src/smogon-priors';
 import { smogonTeamPool } from './league-team-pool';
 import { battleSeed, scramble } from './paired-match';
-import type { Game, Job, Position } from './elite-match-worker';
+import { priorityRows } from './priority-matches';
+import type { Game, Job, MatchMode, Position } from './elite-match-worker';
+import { approvedArenaRows, arenaInterval, arenaRows, arenaStream, confirmationReason, historicalPool, improvement, progressBenchmark, screeningCadence, shouldScreen, trainingMatch, trainingOpponent,
+  type Arena, type ArenaRow, type Phase, type Tally } from './elite-league-schedule';
 
 type Evaluation = { logits: number[]; value: number };
 type Request = { position: Position; resolve: (evaluation: Evaluation) => void; reject: (error: unknown) => void };
-type Tally = { tried: number; complete: number; points: number };
-type State = { generation: number; latest: string; best: string; signature: string; weak: number; plateau: boolean };
+type State = { generation: number; latest: string; best: string; signature: string; weak: number; plateau: boolean; approved?: number[] };
 
 async function* lines(source: ReadableStream<Uint8Array>) {
   const reader = source.getReader();
@@ -95,42 +97,79 @@ export class Scorer {
   }
 }
 
-async function play(jobs: Job[], priors: SmogonSet[], scorers: Map<string, Scorer>, workerCount: number) {
-  const workers = Array.from({ length: Math.min(jobs.length, workerCount) },
-    () => new Worker(new URL('./elite-match-worker.ts', import.meta.url).href));
-  const result: Game[][] = [];
-  let next = 0;
+type Score = Pick<Scorer, 'score'>;
+
+async function withWorkers<T>(priors: SmogonSet[], count: number, run: (workers: Worker[]) => Promise<T>) {
+  const workers: Worker[] = [];
   try {
-    await Promise.all(workers.map(worker => new Promise<void>((complete, fail) => {
-      let index = 0;
-      const start = () => {
-        if (next === jobs.length) return complete();
-        index = next++;
-        worker.postMessage({ job: jobs[index] });
-      };
-      worker.onerror = event => fail(new Error(event.message));
-      worker.onmessage = async ({ data }: MessageEvent<{ games?: Game[]; error?: string; model?: string; position?: Position }>) => {
-        if (data.error) return fail(new Error(data.error));
-        if (data.games) {
-          result[index] = data.games;
-          start();
-        } else {
-          try {
-            const scorer = scorers.get(data.model!);
-            if (!scorer || !data.position) throw new Error('Missing inference route');
-            worker.postMessage({ logits: await scorer.score(data.position) });
-          } catch (error) {
-            fail(error);
-          }
-        }
-      };
+    for (let index = 0; index < count; index++) {
+      const worker = new Worker(new URL('./elite-match-worker.ts', import.meta.url).href);
+      workers.push(worker);
       worker.postMessage({ priors });
-      start();
-    })));
-    return result;
+    }
+    return await run(workers);
   } finally {
     workers.forEach(worker => worker.terminate());
   }
+}
+
+const arenaSavePairs = 32;
+const arenaBlockPairs = 128;
+
+export async function playBlock(
+  jobs: Job[], scorers: Map<string, Score>, workers: Worker[],
+  progress?: { save: (games: Game[][]) => void; stopped: () => boolean },
+) {
+  const result: Game[][] = [];
+  let next = 0;
+  let ready = 0;
+  let saved = 0;
+  let failed = false;
+  const save = () => {
+    if (progress && saved < ready) {
+      progress.save(result.slice(saved, ready));
+      saved = ready;
+    }
+  };
+  await Promise.all(workers.slice(0, jobs.length).map(worker => new Promise<void>((complete, fail) => {
+    let index = 0;
+    const abort = (error: unknown) => {
+      failed = true;
+      fail(error);
+    };
+    const start = () => {
+      if (failed || next === jobs.length || progress?.stopped()) return complete();
+      index = next++;
+      worker.postMessage({ job: jobs[index] });
+    };
+    worker.onerror = event => abort(new Error(event.message));
+    worker.onmessage = async ({ data }: MessageEvent<{ games?: Game[]; error?: string; model?: string; position?: Position }>) => {
+      if (failed) return;
+      try {
+        if (data.error) throw new Error(data.error);
+        if (data.games) {
+          const expected = jobs[index]!.train ? 1 : 2;
+          if (data.games.length !== expected) throw new Error('Unexpected game count for match job');
+          result[index] = data.games;
+          while (result[ready]) {
+            ready++;
+            if (ready - saved === arenaSavePairs) save();
+          }
+          start();
+        } else {
+          const scorer = scorers.get(data.model!);
+          if (!scorer || !data.position) throw new Error('Missing inference route');
+          const logits = await scorer.score(data.position);
+          if (!failed) worker.postMessage({ logits });
+        }
+      } catch (error) {
+        abort(error);
+      }
+    };
+    start();
+  })));
+  save();
+  return result;
 }
 
 export function holdout(base: string) {
@@ -147,14 +186,6 @@ function save(path: string, value: unknown) {
   const temp = path + '.partial';
   writeFileSync(temp, JSON.stringify(value) + '\n');
   renameSync(temp, path);
-}
-
-function interval(tally: Tally, generation: number) {
-  const alpha = 0.05 / (3 * generation * (generation + 1));
-  const err = Math.sqrt(Math.log(2 / alpha) / (2 * tally.tried));
-  return { score: tally.complete ? tally.points / tally.complete : null,
-    low: Math.max(0, tally.points / tally.tried - err),
-    high: Math.min(1, (tally.points + tally.tried - tally.complete) / tally.tried + err), ...tally };
 }
 
 async function main() {
@@ -195,16 +226,33 @@ async function main() {
     const state: State = existsSync(statePath) ? read<State>(statePath) :
       { generation: 1, latest: bootstrap, best: bootstrap, signature, weak: 0, plateau: false };
     if (signature !== state.signature) throw new Error('Run configuration changed');
+    state.approved ??= existsSync(join(folder, 'progress.jsonl'))
+      ? readFileSync(join(folder, 'progress.jsonl'), 'utf8').split('\n').flatMap(line => {
+        try {
+          const row = JSON.parse(line) as { event: string; generation: number; promoted?: boolean };
+          return row.event === 'generation-complete' && row.promoted && Number.isSafeInteger(row.generation)
+            ? [row.generation] : [];
+        } catch { return []; }
+      }) : [];
     save(statePath, state);
-    log('start', { generation: state.generation, workers, device: values.device, threads: values.threads, inferenceThreads: values['inference-threads'], batch: values.batch, searchNodes: 0 });
+    log('start', { generation: state.generation, workers, device: values.device, threads: values.threads, inferenceThreads: values['inference-threads'], batch: values.batch, searchNodes: 0,
+      arenaBlockPairs, arenaSavePairs, screeningCadence });
     for (let count = 0; count < limit && !state.plateau && !existsSync(stop); count++) {
       const generation = state.generation;
       const candidate = join(folder, 'model-' + generation + '.pt');
       const dataset = join(folder, 'positions-' + generation + '.jsonl');
-      const generate = (id: number, stream: number, models: Job['models'], train: boolean, held: boolean): Job => {
-        const seed = scramble(scramble(445901, generation, stream), id, 0x5c1834ec);
+      const archive = readdirSync(folder).flatMap(name => {
+        const match = /^model-(\d+)\.pt$/.exec(name);
+        const previous = match ? Number(match[1]) : 0;
+        return previous > 0 && previous < generation ? [{ generation: previous, path: join(folder, name) }] : [];
+      });
+      const historicalTraining = historicalPool(archive, [state.latest, state.best], generation, 0x7ab41c79);
+      const approved = archive.filter(model => state.approved!.includes(model.generation));
+      const generate = (id: number, stream: number, models: Job['models'], mode: MatchMode, held: boolean,
+        seedGeneration = generation): Job => {
+        const seed = scramble(scramble(445901, seedGeneration, stream), id, 0x5c1834ec);
         const rng = new PRNG(battleSeed(seed));
-        return { id, seed, models, train, teams: [pool.drawTeam(rng, base => holdout(base) === held),
+        return { id, seed, models, ...mode, teams: [pool.drawTeam(rng, base => holdout(base) === held),
           pool.drawTeam(rng, base => holdout(base) === held)] };
       };
       const withScorers = async <T>(models: string[], run: (scorers: Map<string, Scorer>) => Promise<T>) => {
@@ -219,28 +267,39 @@ async function main() {
         }
       };
       if (!existsSync(dataset)) {
-        const spawnJobs = Array.from({ length: trainPairs }, (_, id) => {
-          const validation = id % 4 === 1;
-          const opponent = validation ? state.best :
-            id % 8 === 0 ? 'exponent:1' : id % 8 === 4 ? 'exponent:4.8' : id % 2 ? state.latest : state.best;
-          return generate(id, 0x61c46852, [state.latest, opponent], true, validation);
+        // Preserve the match count and opponent mix while drawing fresh teams for every game.
+        const spawnJobs = Array.from({ length: trainPairs * 2 }, (_, id) => {
+          const { slot, held, candidateSide } = trainingMatch(id, trainPairs);
+          const opponent = trainingOpponent(slot, state.latest, state.best, historicalTraining);
+          return generate(id, 0x61c46852, [state.latest, opponent], { train: true, candidateSide }, held);
         });
         const games = await withScorers(spawnJobs.flatMap(job => job.models),
-          scorers => play(spawnJobs, catalog.opponentSets, scorers, workers));
+          scorers => withWorkers(catalog.opponentSets, Math.min(spawnJobs.length, workers),
+            poolWorkers => playBlock(spawnJobs, scorers, poolWorkers)));
         const partitions = { train: 0, validation: 0 };
-        const rows = games.flatMap((pair, id) => {
-          if (pair.some(game => game.score === null)) return [];
-          const split = id % 4 === 1 ? 'validation' : 'train';
-          return pair.flatMap((game, mirror) => game.rows.map(row => {
+        const rows = games.flatMap(([game], id) => {
+          if (game!.score === null) return [];
+          const split = trainingMatch(id, trainPairs).held ? 'validation' : 'train';
+          return game!.rows.map(row => {
             partitions[split]++;
-            return { ...row, pair: id, mirror, split };
-          }));
+            return { ...row, pair: id, mirror: 0, split };
+          });
         });
         if (!partitions.train || !partitions.validation) throw new Error('Missing completed training or validation matches');
-        const meta = { schema: eliteSchema, buckets, scalars, tokenFields, selfPlay: true, generation, poolId };
-        writeFileSync(dataset + '.partial', [meta, ...rows].map(row => JSON.stringify(row)).join('\n') + '\n');
+        const online = priorityRows(folder, partitions.train);
+        const meta = { schema: eliteSchema, buckets, scalars, tokenFields, selfPlay: true, pairing: 'single', generation, poolId };
+        writeFileSync(dataset + '.partial', [meta, ...rows, ...online].map(row => JSON.stringify(row)).join('\n') + '\n');
         renameSync(dataset + '.partial', dataset);
-        log('self-play', { generation, ...partitions, pairs: games.length,
+        const opponents: Record<string, number> = {};
+        for (const job of spawnJobs) {
+          if (trainingMatch(job.id, trainPairs).held) continue;
+          const path = job.models[1];
+          const frozen = historicalTraining.find(model => model.path === path);
+          const label = path === state.latest ? 'latest' : path === state.best ? 'incumbent' :
+            frozen ? 'model-' + frozen.generation : path;
+          opponents[label] = (opponents[label] ?? 0) + 1;
+        }
+        log('self-play', { generation, ...partitions, priorityPositions: online.length, games: games.length, pairing: 'single', opponents,
           capped: games.filter(pair => pair.some(game => game.score === null)).length });
       }
       if (existsSync(stop)) break;
@@ -251,39 +310,99 @@ async function main() {
         if (await child.exited !== 0) throw new Error('GPU fit failed');
       }
       log('checkpoint', { generation, candidate });
-      const references = [state.best, 'exponent:1', 'exponent:4.8'];
-      const budget = arenaPairs + Math.floor(arenaPairs / 4) * (generation - 1);
-      const arenaPath = join(folder, 'arena-' + generation + '.json');
-      const tallies = existsSync(arenaPath) ? read<Tally[]>(arenaPath) :
-        references.map((): Tally => ({ tried: 0, complete: 0, points: 0 }));
-      await withScorers([candidate, ...references], async scorers => {
-        for (const [index, reference] of references.entries()) {
-          const tally = tallies[index]!;
-          while (tally.tried < budget && !existsSync(stop)) {
-            const jobs = Array.from({ length: Math.min(workers * 4, budget - tally.tried) }, (_, offset) =>
-              generate(tally.tried + offset, 0x293d54c0, [candidate, reference], false, true));
-            const games = await play(jobs, catalog.opponentSets, scorers, workers);
-            for (const pair of games) {
-              tally.tried++;
-              if (pair.some(game => game.score === null)) continue;
-              tally.complete++;
-              tally.points += pair.reduce((total, game) => total + game.score!, 0) / 2;
+      const playArena = async (rows: ArenaRow[], phase: Phase, persist: () => void) => {
+        if (existsSync(stop) || rows.every(row => row.tally.tried >= row.budget)) return;
+        await withScorers([candidate, ...rows.map(row => row.model)], scorers =>
+          withWorkers(catalog.opponentSets, workers, async poolWorkers => {
+            for (const { model, label, budget, tally } of rows) {
+              while (tally.tried < budget && !existsSync(stop)) {
+                const jobs = Array.from({ length: Math.min(arenaBlockPairs, budget - tally.tried) }, (_, offset) =>
+                  generate(tally.tried + offset, arenaStream[phase], [candidate, model], { train: false }, true, phase === 'benchmark' ? 0 : generation));
+                await playBlock(jobs, scorers, poolWorkers, {
+                  stopped: () => existsSync(stop),
+                  save: games => {
+                    for (const pair of games) {
+                      tally.tried++;
+                      if (pair.some(game => game.score === null)) continue;
+                      tally.complete++;
+                      tally.points += pair.reduce((total, game) => total + game.score!, 0) / 2;
+                    }
+                    persist();
+                    log('arena', { generation, phase, reference: label, budget, ...arenaInterval(tally, generation, rows.length) });
+                  },
+                });
+              }
             }
-            save(arenaPath, tallies);
-            log('arena', { generation, reference: index === 0 ? 'incumbent' : reference, budget, ...interval(tally, generation) });
+          }));
+      };
+      const legacyPath = join(folder, 'arena-' + generation + '.json');
+      const previousPath = join(folder, 'arena-v2-' + generation + '.json');
+      const path = existsSync(previousPath) ? previousPath : join(folder, 'arena-v3-' + generation + '.json');
+      let phase: Phase | 'training-only';
+      let rows: ArenaRow[];
+      let benchmark: ArenaRow | undefined;
+      if (existsSync(legacyPath)) {
+        // Keep the original tally, match stream and budget for an in-flight legacy arena.
+        phase = 'legacy';
+        const saved = read<Tally[]>(legacyPath);
+        const budget = arenaPairs + Math.floor(arenaPairs / 4) * (generation - 1);
+        rows = arenaRows(state.best, arenaPairs).map((row, i) => ({ ...row, budget, tally: saved[i]! }));
+        await playArena(rows, phase, () => save(legacyPath, rows.map(row => row.tally)));
+      } else if (!existsSync(path) && !shouldScreen(generation)) {
+        phase = 'training-only';
+        rows = [];
+      } else {
+        const arena: Arena = existsSync(path) ? read<Arena>(path) : {
+          version: 3, phase: 'screen', rows: approvedArenaRows(bootstrap, state.best, approved, generation, arenaPairs, 'screen'),
+        };
+        if (!existsSync(path)) {
+          save(path, arena);
+          log('screen-start', { generation, references: arena.rows.map(row => ({ reference: row.label, budget: row.budget })) });
+        }
+        if (arena.phase === 'screen') {
+          await playArena(arena.rows, 'screen', () => save(path, arena));
+          if (arena.rows.some(row => row.tally.tried < row.budget)) break;
+          const reason = confirmationReason(generation, arena.rows, arena.version === 3);
+          if (reason) {
+            const confirmation: Arena = { phase: 'confirm', reason, version: arena.version,
+              rows: arena.version === 3 ? approvedArenaRows(bootstrap, state.best, approved, generation, arenaPairs, 'confirm')
+                : arenaRows(state.best, arenaPairs, true, historicalPool(archive, [state.best], generation, 0x342187ad)),
+              benchmark: arena.version === 3 ? progressBenchmark(generation, arenaPairs) : undefined };
+            save(join(folder, 'screen-' + generation + '.json'), arena);
+            save(path, confirmation);
+            Object.assign(arena, confirmation);
+            log('confirmation-start', { generation, reason,
+              references: arena.rows.map(row => ({ reference: row.label, budget: row.budget })) });
           }
         }
-      });
-      if (tallies.some(tally => tally.tried < budget)) break;
-      const bounds = tallies.map(tally => interval(tally, generation));
-      const promoted = bounds[0]!.low > 0.52;
-      if (promoted) state.best = candidate;
-      state.weak = !promoted && budget >= 256 && bounds[0]!.high < 0.52 ? state.weak + 1 : 0;
+        if (arena.phase === 'confirm') await playArena(arena.rows, 'confirm', () => save(path, arena));
+        ({ phase, rows, benchmark } = arena);
+        if (benchmark && rows.every(row => row.tally.tried >= row.budget) && benchmark.tally.tried < benchmark.budget) {
+          if (existsSync(stop)) break;
+          log('benchmark-start', { generation, references: [{ reference: benchmark.label, budget: benchmark.budget }] });
+          await playArena([benchmark], 'benchmark', () => save(path, arena));
+          if (benchmark.tally.tried < benchmark.budget) break;
+        }
+      }
+      if (rows.some(row => row.tally.tried < row.budget)) break;
+      const bounds = rows.map(row => arenaInterval(row.tally, generation, rows.length));
+      const confirmed = phase === 'confirm' || phase === 'legacy';
+      const promoted = confirmed && bounds[0]!.low > improvement &&
+        (phase === 'legacy' || bounds.slice(1).every(bound => bound.high >= 0.45));
+      if (promoted) {
+        state.best = candidate;
+        state.approved.push(generation);
+      }
+      if (confirmed) {
+        state.weak = !promoted && rows[0]!.budget >= 256 && bounds[0]!.high < improvement ? state.weak + 1 : 0;
+      }
       state.plateau = state.weak >= 4;
       state.latest = candidate;
       state.generation++;
       save(statePath, state);
-      log('generation-complete', { generation, promoted, plateau: state.plateau, next: state.generation, bounds });
+      log('generation-complete', { generation, phase, references: rows.map(row => row.label),
+        promoted, plateau: state.plateau, next: state.generation, bounds,
+        benchmark: benchmark ? arenaInterval(benchmark.tally, generation, 1) : undefined });
     }
   } catch (error) {
     log('failure', { message: error instanceof Error ? error.stack : String(error) });
