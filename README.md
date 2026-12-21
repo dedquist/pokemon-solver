@@ -37,3 +37,7 @@ Spelaren ovan behöver inga träningsdata. Forskningsverktygen kräver lokala, h
 Starta en arbetare med `python tools/training_queue.py work --device cuda`. Den kör tills kön är tom eller stoppas. Använd `status`, `pause` och `resume` för att följa, pausa och fortsätta. Insamlingen sparas per 16 matcher. En avbruten optimering börjar om från förälderns vikter på samma insamlade data. Efter fel, kontrollera jobbets run.log, rätta orsaken, kör `retry --id 2` med rätt nummer och starta arbetaren igen.
 
 För nya kompatibla CTS-modeller kör `python tools/elo_guest.py MODELLNAMN` mot den frysta referensgruppen. För OTS används ett separat speglat test. Varken kö eller test byter spelmodell automatiskt.
+
+## Licens
+
+Projektets egen kod, dokumentation och egna distribuerade modellvikter omfattas av [MIT + NO CLAUDE (MITNC-1.0)](LICENSE). Externa beroenden, data, matchunderlag, kataloginnehåll från tredje part och Pokémon-relaterade namn, varumärken och andra tredjepartsrättigheter omfattas inte av licensen och behåller sina respektive villkor.
