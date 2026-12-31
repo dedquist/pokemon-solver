@@ -49,6 +49,22 @@ test('public Flash Fire activation, own Guts status and available reserve facts 
     .not.toEqual(encode(battle, 'p1', ['team 1236']).actions);
 });
 
+test('modelled replay observations ignore exact stats and spreads in both own perspectives', () => {
+  const battle = preview();
+  const replayEncoder = eliteEncoder([], { modelOwnStats: true });
+  for (const side of ['p1', 'p2'] as const) {
+    const before = replayEncoder(battle, side, ['team 1234']);
+    const mon = battle[side].pokemon[0];
+    mon.storedStats.spe += 37;
+    mon.set.evs.atk += 15;
+    mon.set.nature = 'Jolly';
+    const hp = mon.maxhp;
+    mon.hp = hp * 2;
+    mon.maxhp = hp * 2;
+    expect(replayEncoder(battle, side, ['team 1234'])).toEqual(before);
+  }
+});
+
 test('real mirrored battles export legal policy labels from preview and turns', () => {
   const pair = playPair({
     id: 33, stage: 'development', teams: [own, foes], seed: 2590, maxTurns: 120, elite: true,

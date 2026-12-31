@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { approvedArenaRows, arenaInterval, arenaRows, arenaStream, confirmationReason, historicalPool, progressBenchmark, shouldScreen, trainingMatch, trainingOpponent }
+import { approvedArenaRows, arenaInterval, arenaRows, arenaStream, confirmationReason, confirmationStop, historicalPool, improvement, progressBenchmark, shouldScreen, trainingMatch, trainingOpponent }
   from '../tools/elite-league-schedule';
 
 const archive = Array.from({ length: 24 }, (_, i) => ({ generation: i + 1, path: 'm' + (i + 1) }));
@@ -71,4 +71,23 @@ test('screening runs on multiples of five and keeps the separate ten-generation 
   const screened = Array.from({ length: 20 }, (_, i) => i + 1).filter(shouldScreen);
   expect(screened).toEqual([5, 10, 15, 20]);
   expect(screened.filter(generation => progressBenchmark(generation, 64))).toEqual([10, 20]);
+});
+
+test('confirmation stops only when the full budget rules out promotion and a weak result', () => {
+  const [row] = arenaRows('best', 64, true);
+  const stop = () => confirmationStop(row!, 535, 2);
+  expect(stop()).toBeUndefined();
+  row!.tally = { tried: 320, complete: 320, points: 160 };
+  expect(stop()).toBeUndefined(); // A perfect finish can still promote.
+  row!.tally = { tried: 384, complete: 384, points: 192 };
+  expect(stop()).toBeUndefined(); // Promotion is impossible, but the plateau result is open.
+  row!.tally = { tried: 416, complete: 400, points: 195 };
+  const decision = stop();
+  expect(decision?.skippedPairs).toBe(96);
+  expect(decision!.bestPossibleLow).toBe(arenaInterval({ tried: 512, complete: 496, points: 291 }, 535, 2).low);
+  expect(decision!.worstPossibleHigh).toBe(arenaInterval({ tried: 512, complete: 496, points: 195 }, 535, 2).high);
+  expect(decision!.bestPossibleLow).toBeLessThanOrEqual(improvement);
+  expect(decision!.worstPossibleHigh).toBeGreaterThanOrEqual(improvement);
+  row!.tally = { tried: 512, complete: 496, points: 195 };
+  expect(stop()).toBeUndefined();
 });

@@ -3,6 +3,7 @@ import argparse
 from contextlib import nullcontext
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 import tempfile
@@ -12,6 +13,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
+from elite_upgrade import EliteUpgrade, MODEL as UPGRADE, train_upgrade
+from cts_ppo import CtsPolicy, CTS_VERSION
 
 
 SCHEMA = "reg-md-relational/1"
@@ -81,7 +84,8 @@ def encode_row(row):
 
 
 
-def load_rows(path):
+def load_rows(path, with_behavior=False, decision_advantage=False, stable_control=False,
+              soft_pairs=False, preference_pairs=False):
     with path.open(encoding="utf-8-sig") as file:
         metadata = json.loads(next(file))
         if (metadata.get("schema"), metadata.get("buckets"), metadata.get("tokenFields"),
@@ -96,7 +100,56 @@ def load_rows(path):
                 raise ValueError(f"{path}: match pair leaked across splits")
             if not row["state"] or not 0 <= row["selected"] < len(row["actions"]) or row["y"] not in (0, 0.5, 1):
                 raise ValueError(f"{path}: invalid value or policy target")
-            splits[split].append((*encode_row(row), row["y"], row["selected"]))
+            encoded = (*encode_row(row), row["y"], row["selected"])
+            if with_behavior:
+                behavior = row.get("behavior", {})
+                baseline = behavior.get("baseline", math.nan)
+                log_prob = behavior.get("logProbability", math.nan)
+                if not 0 <= baseline <= 1 or not math.isfinite(log_prob) or log_prob > 0 or not behavior.get("protocol"):
+                    raise ValueError(f"{path}: missing frozen behavior data")
+                weight = row["y"] - baseline
+                if stable_control:
+                    weight = math.exp(weight / 0.5)
+                if decision_advantage or soft_pairs or preference_pairs:
+                    comparison = row.get("comparison", {})
+                    means = comparison.get("means", [])
+                    indices = comparison.get("indices", [])
+                    if (metadata.get("decisionComparisons") != 1 or len(means) != len(indices)
+                            or len(means) < 2 or len(set(indices)) != len(indices)
+                            or row["selected"] not in indices
+                            or any(not 0 <= i < len(row["actions"]) for i in indices)
+                            or any(not 0 <= value <= 1 for value in means)):
+                        raise ValueError(f"{path}: invalid decision comparison")
+                    if preference_pairs:
+                        trials = comparison["trials"]
+                        keys = [(trial["replyIndex"], trial["seed"]) for trial in trials[0]]
+                        if len(trials) != len(indices) or len(keys) < 8 or any(
+                                [(t["replyIndex"], t["seed"]) for t in group] != keys or
+                                any(t["kind"] != "terminal" or t["score"] not in (0, 0.5, 1) for t in group)
+                                for group in trials):
+                            raise ValueError(f"{path}: preferences require matched terminal trials")
+                        better, worse, confidence = [], [], []
+                        for i, group in enumerate(trials):
+                            for j in range(i):
+                                gaps = [a["score"] - b["score"] for a, b in zip(group, trials[j])]
+                                gap = sum(gaps) / len(gaps)
+                                error = math.sqrt(sum((value - gap) ** 2 for value in gaps) /
+                                                  (len(gaps) * (len(gaps) - 1)))
+                                if abs(gap) <= max(0.05, error):
+                                    continue
+                                winner, loser = (i, j) if gap > 0 else (j, i)
+                                better.append(indices[winner])
+                                worse.append(indices[loser])
+                                confidence.append(min(1.0, abs(gap) - error))
+                        weight = (better or [0], worse or [0], confidence or [0.0])
+                    elif soft_pairs:
+                        scaled = [math.exp((value - max(means)) / 0.25) for value in means]
+                        mass = sum(scaled)
+                        weight = (indices, [value / mass for value in scaled])
+                    else:
+                        weight = means[indices.index(row["selected"])] - sum(means) / len(means)
+                encoded = (*encoded, weight)
+            splits[split].append(encoded)
     if not all(splits.values()):
         raise ValueError("Both training and validation need complete matches")
     return metadata, splits
@@ -182,13 +235,25 @@ def save_checkpoint(path, payload):
         temp.unlink(missing_ok=True)
 
 
-def epoch_pass(model, loader, device, optimizer=None, amp=False, reinforce=False):
+def epoch_pass(model, loader, device, optimizer=None, amp=False, reinforce=False, advantage=False,
+               anchor=None, kl_weight=0, soft_pairs=False, value_only=False, preference_pairs=False):
     training = optimizer is not None
     model.train(training)
     totals = torch.zeros(4, device=device)
     count = 0
+    kl_sum = torch.zeros((), device=device)
+    entropy_sum = torch.zeros((), device=device)
     started = perf_counter()
     for data in loader:
+        if preference_pairs:
+            better, worse, confidence = (tensor.to(device) for tensor in data[-3:])
+            data = data[:-3]
+        elif soft_pairs:
+            action_indices, target_probs = (tensor.to(device) for tensor in data[-2:])
+            data = data[:-2]
+        elif advantage:
+            weights = data[-1].to(device)
+            data = data[:-1]
         *inputs, y, selected = (tensor.to(device, non_blocking=device.type == "cuda") for tensor in data)
         if training:
             optimizer.zero_grad(set_to_none=True)
@@ -197,16 +262,39 @@ def epoch_pass(model, loader, device, optimizer=None, amp=False, reinforce=False
                 value, policy = model(*inputs)
             # Float32 losses keep extreme probabilities and masks stable.
             value, policy = value.float(), policy.float()
+            if anchor is not None:
+                with torch.no_grad():
+                    _, reference_policy = anchor(*inputs)
             if device.type == "privateuseone":
                 # DirectML 2.4.1 falls back on log_sigmoid; keep this equivalent softplus on-device.
                 value_loss = (torch.logsumexp(torch.stack((torch.zeros_like(value), value)), dim=0) - y * value).mean()
             else:
                 value_loss = F.binary_cross_entropy_with_logits(value, y)
-            if reinforce:
+            if preference_pairs:
+                delta = policy.gather(1, better) - policy.gather(1, worse)
+                reference_delta = reference_policy.gather(1, better) - reference_policy.gather(1, worse)
+                policy_loss = (confidence * F.softplus(reference_delta - delta)).sum() / confidence.sum().clamp_min(1)
+            elif value_only:
+                policy_loss = value.new_zeros(())
+            elif soft_pairs:
+                selected_log_probs = policy.log_softmax(dim=1).gather(1, action_indices)
+                policy_loss = -(target_probs * selected_log_probs).sum(dim=1).mean()
+            elif advantage:
+                policy_loss = (weights * F.cross_entropy(policy, selected, reduction="none")).mean()
+            elif reinforce:
                 weights = 0.2 + 0.8 * y
                 policy_loss = (weights * F.cross_entropy(policy, selected, reduction="none")).mean()
             else:
                 policy_loss = F.cross_entropy(policy, selected)
+            if anchor is not None:
+                safe_policy = policy.masked_fill(~inputs[-1], -1e9) if device.type != "privateuseone" else policy
+                kl = F.kl_div(safe_policy.log_softmax(dim=1), reference_policy.float().softmax(dim=1),
+                              reduction="batchmean")
+                kl_sum += kl.detach() * len(y)
+                policy_loss = policy_loss + kl_weight * kl
+                with torch.no_grad():
+                    log_probs = safe_policy.log_softmax(dim=1)
+                    entropy_sum -= (log_probs.exp() * log_probs).sum()
             loss = value_loss + 0.25 * policy_loss
             if training:
                 loss.backward()
@@ -220,11 +308,24 @@ def epoch_pass(model, loader, device, optimizer=None, amp=False, reinforce=False
     seconds = perf_counter() - started
     if not all(abs(value) < float("inf") for value in result):
         raise RuntimeError("Training produced a non-finite metric")
-    return dict(zip(("logLoss", "policyLoss", "brier", "policyAccuracy"), result),
-                positions=count, seconds=seconds, positionsPerSecond=count / seconds)
+    metrics = dict(zip(("logLoss", "policyLoss", "brier", "policyAccuracy"), result),
+                   positions=count, seconds=seconds, positionsPerSecond=count / seconds)
+    if anchor is not None:
+        metrics.update(anchorKL=float(kl_sum / count), anchorWeight=kl_weight,
+                       policyEntropy=float(entropy_sum / count))
+    return metrics
 
 
 def train(args):
+    # A running collector can hand performance settings to its future trainer.
+    performance_path = args.output.parent / "training-performance.json"
+    if args.cts and not args.resume and performance_path.is_file():
+        performance = json.loads(performance_path.read_bytes())
+        for key in ("batch", "epochs", "cpu_threads"):
+            value = performance[key]
+            if type(value) is not int or value < 1:
+                raise ValueError(f"Invalid CTS performance setting: {key}")
+            setattr(args, key, value)
     device, name = select_device(args.device)
     use_cuda = device.type == "cuda"
     amp = use_cuda and torch.cuda.is_bf16_supported() and not args.fp32
@@ -234,23 +335,74 @@ def train(args):
         torch.set_float32_matmul_precision("high")
     with args.data.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
-    metadata, rows = load_rows(args.data)
-    config = {"width": args.width, "layers": args.layers}
+    distill = args.teacher_ce or args.teacher_value_only
+    stable = args.stable_control or args.soft_pairs or args.preference_pairs or distill
+    advantage = args.advantage or args.decision_advantage or args.stable_control or args.soft_pairs or args.preference_pairs
+    metadata, rows = load_rows(args.data, advantage, args.decision_advantage, args.stable_control, args.soft_pairs,
+                               args.preference_pairs)
+    if args.preference_pairs:
+        coverage = {split: sum(any(row[-1][2]) for row in partition) for split, partition in rows.items()}
+        print(json.dumps({"preferencePositions": coverage}), flush=True)
+        if not coverage["train"]:
+            raise ValueError("No informative terminal preferences in the training split")
+    if advantage and (not metadata.get("selfPlay") or metadata.get("behaviorTemperature") != 1):
+        raise ValueError("This advantage comparison requires self-play collected at temperature 1")
+    if advantage:
+        rows["validation"] = [row[:-1] for row in rows["validation"]]
+
+    def collate_train(batch):
+        if not advantage:
+            return collate(batch)
+        if args.preference_pairs:
+            columns = zip(*(row[-1] for row in batch))
+            padded = [nn.utils.rnn.pad_sequence([torch.tensor(values, dtype=dtype) for values in column], batch_first=True)
+                      for column, dtype in zip(columns, (torch.long, torch.long, torch.float32))]
+            return (*collate([row[:-1] for row in batch]), *padded)
+        if args.soft_pairs:
+            indices, probabilities = zip(*(row[-1] for row in batch))
+            pad = nn.utils.rnn.pad_sequence
+            return (*collate([row[:-1] for row in batch]),
+                    pad([torch.tensor(values, dtype=torch.long) for values in indices], batch_first=True),
+                    pad([torch.tensor(values, dtype=torch.float32) for values in probabilities], batch_first=True))
+        return (*collate([row[:-1] for row in batch]), torch.tensor([row[-1] for row in batch], dtype=torch.float32))
+    config = {} if args.cts else {"width": args.width, "layers": args.layers}
+    model_version = CTS_VERSION if args.cts else MODEL
     hparams = {"batch": args.batch, "lr": args.lr, "seed": args.seed}
-    model = EliteNet(**config).to(device)
+    if advantage:
+        hparams["policyObjective"] = ("paired-decision-advantage" if args.decision_advantage
+                                      else "frozen-monte-carlo-advantage")
+    if stable:
+        hparams["policyObjective"] = "soft-terminal-pairs" if args.soft_pairs else "positive-match-advantage"
+    if args.preference_pairs:
+        hparams["policyObjective"] = "confidence-weighted-terminal-preferences"
+    if distill:
+        if metadata.get("teacherTargets") != "openvgc:61000":
+            raise ValueError("Expected verified openVGCengine teacher dataset")
+        hparams["policyObjective"] = "teacher-legal-action" if args.teacher_ce else "teacher-matches-value-only"
+    model = (CtsPolicy() if args.cts else EliteNet(**config)).to(device)
+    anchor = None
+    if args.anchor:
+        with args.anchor.open("rb") as file:
+            hparams.update(anchor=hashlib.file_digest(file, "sha256").hexdigest(),
+                           anchorWeight=args.anchor_weight, anchorEpochs=args.anchor_epochs)
+        reference = torch.load(args.anchor, map_location="cpu", weights_only=True)
+        if (reference["schema"], reference.get("modelVersion"), reference.get("modelConfig", {})) != (SCHEMA, model_version, config):
+            raise ValueError("Incompatible KL anchor checkpoint")
+        anchor = (CtsPolicy() if args.cts else EliteNet(**config)).to(device).eval().requires_grad_(False)
+        anchor.load_state_dict(reference["model"])
     optimizer = (DirectMLAdamW(model.parameters(), args.lr) if device.type == "privateuseone"
                  else torch.optim.AdamW(model.parameters(), lr=args.lr, fused=use_cuda, foreach=False))
     first = 0
     if args.initialize:
         initial = torch.load(args.initialize, map_location="cpu", weights_only=True)
-        if (initial["schema"], initial.get("modelVersion"), initial["modelConfig"]) != (SCHEMA, MODEL, config):
+        if (initial["schema"], initial.get("modelVersion"), initial.get("modelConfig", {})) != (SCHEMA, model_version, config):
             raise ValueError("Incompatible bootstrap checkpoint")
         model.load_state_dict(initial["model"])
     if args.resume:
         checkpoint = torch.load(args.output, map_location="cpu", weights_only=True)
         if (checkpoint["dataHash"], checkpoint["modelConfig"], checkpoint["hparams"]) != (digest, config, hparams):
             raise ValueError("Checkpoint, dataset or training settings differ")
-        if (checkpoint["schema"], checkpoint.get("modelVersion")) != (SCHEMA, MODEL):
+        if (checkpoint["schema"], checkpoint.get("modelVersion")) != (SCHEMA, model_version):
             raise ValueError("Incompatible checkpoint model or observation schema")
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
@@ -260,6 +412,7 @@ def train(args):
         first = checkpoint["epoch"]
     validation = DataLoader(rows["validation"], batch_size=args.batch, collate_fn=collate, pin_memory=use_cuda)
     print(json.dumps({"device": str(device), "name": name, "amp": "bf16" if amp else "fp32",
+                      "epochs": args.epochs, "cpuThreads": args.cpu_threads,
                       "torch": torch.__version__, "data": metadata, **config, **hparams}), flush=True)
     for epoch in range(first, first + args.epochs):
         shuffle = torch.Generator().manual_seed(args.seed + epoch)
@@ -268,14 +421,20 @@ def train(args):
         order.sort(key=lambda i: rows["train"][i][2].shape[0] > 128)
         batches = [order[i:i + args.batch] for i in range(0, len(order), args.batch)]
         shuffled_batches = [batches[i] for i in torch.randperm(len(batches), generator=shuffle).tolist()]
-        train_loader = DataLoader(rows["train"], batch_sampler=shuffled_batches, collate_fn=collate,
+        train_loader = DataLoader(rows["train"], batch_sampler=shuffled_batches, collate_fn=collate_train,
                                   pin_memory=use_cuda)
+        weight = args.anchor_weight * max(0, 1 - epoch / args.anchor_epochs) if anchor is not None else 0
         result = {"epoch": epoch + 1,
-                  "train": epoch_pass(model, train_loader, device, optimizer, amp, metadata.get("selfPlay", False)),
-                  "validation": epoch_pass(model, validation, device, amp=amp)}
-        save_checkpoint(args.output, {"schema": SCHEMA, "epoch": epoch + 1, "dataHash": digest,
-                                     "modelVersion": MODEL, "modelConfig": config, "hparams": hparams, "model": model.state_dict(),
-                                     "optimizer": optimizer.state_dict(), "metrics": result})
+                  "train": epoch_pass(model, train_loader, device, optimizer, amp,
+                                      metadata.get("selfPlay", False) and not distill,
+                                      advantage, anchor, weight, args.soft_pairs, args.teacher_value_only, args.preference_pairs),
+                  "validation": epoch_pass(model, validation, device, amp=amp, anchor=anchor if stable else None)}
+        checkpoint = {"schema": SCHEMA, "epoch": epoch + 1, "dataHash": digest,
+                      "modelVersion": model_version, "modelConfig": config, "hparams": hparams,
+                      "model": model.state_dict(), "optimizer": optimizer.state_dict(), "metrics": result}
+        save_checkpoint(args.output, checkpoint)
+        if stable:
+            save_checkpoint(args.output.with_stem(f"{args.output.stem}-epoch-{epoch + 1}"), checkpoint)
         print(json.dumps(result), flush=True)
 
 
@@ -284,9 +443,13 @@ def score_stream(args):
     device, name = select_device(args.device)
     torch.set_num_threads(args.cpu_threads)
     checkpoint = torch.load(args.output, map_location="cpu", weights_only=True)
-    if (checkpoint["schema"], checkpoint.get("modelVersion")) != (SCHEMA, MODEL):
+    version = checkpoint.get("modelVersion")
+    if checkpoint["schema"] != SCHEMA or version not in (MODEL, UPGRADE, CTS_VERSION):
         raise ValueError("Incompatible checkpoint model or observation schema")
-    model = EliteNet(**checkpoint["modelConfig"]).to(device).eval()
+    model = CtsPolicy() if version == CTS_VERSION else EliteNet(**checkpoint["modelConfig"])
+    if version == UPGRADE:
+        model = EliteUpgrade(model, checkpoint["modelConfig"]["width"])
+    model = model.to(device).eval()
     model.load_state_dict(checkpoint["model"])
     print(f"Loaded epoch {checkpoint['epoch']} on {name}", file=sys.stderr, flush=True)
     for line in sys.stdin:
@@ -318,15 +481,43 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=0.0003)
     parser.add_argument("--cpu-threads", type=int, default=4)
     parser.add_argument("--fp32", action="store_true")
+    parser.add_argument("--cts", action="store_true", help="Train the CTS PPO architecture with the decision pilot objective")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--resume", action="store_true")
     source.add_argument("--initialize", type=Path, help="Start a new run from saved weights")
     parser.add_argument("--score", action="store_true", help="Score JSONL batches on stdin; use - for data")
+    parser.add_argument("--upgrade", action="store_true", help="Use the experimental model with auxiliary targets")
+    parser.add_argument("--mix", action="append", type=Path, default=[], help="Additional training dataset")
+    parser.add_argument("--anchor", type=Path, help="Frozen policy used for KL regularization")
+    parser.add_argument("--anchor-weight", type=float, default=0.5)
+    parser.add_argument("--anchor-epochs", type=int, default=5)
+    parser.add_argument("--online", action="store_true", help="Use advantage-weighted updates on collected self-play")
+    objectives = parser.add_mutually_exclusive_group()
+    objectives.add_argument("--advantage", action="store_true", help="Use signed terminal return minus the frozen behavior value on the original model")
+    objectives.add_argument("--decision-advantage", action="store_true", help="Use paired Showdown comparisons for the policy target")
+    objectives.add_argument("--stable-control", action="store_true", help="Positive weights based on the frozen match advantage")
+    objectives.add_argument("--soft-pairs", action="store_true", help="Fit a distribution over simulator-compared joint actions")
+    objectives.add_argument("--preference-pairs", action="store_true", help="Learn anchored preferences from matched terminal simulations")
+    objectives.add_argument("--teacher-ce", action="store_true", help="Fit verified CTS teacher actions")
+    objectives.add_argument("--teacher-value-only", action="store_true", help="Train only value and KL on the same CTS teacher rows")
     options = parser.parse_args()
+    stable = options.stable_control or options.soft_pairs or options.preference_pairs or options.teacher_ce or options.teacher_value_only
+    if stable and (not options.cts or not options.anchor or options.upgrade or options.score):
+        parser.error("Stabilized objectives require CTS training with a frozen KL anchor")
+    if options.cts and not (options.advantage or options.decision_advantage or stable):
+        parser.error("--cts requires a CTS policy objective")
     if min(options.epochs, options.batch, options.width, options.layers, options.cpu_threads) < 1 or options.width % 4:
         parser.error("Use positive limits and a width divisible by four")
     if not 0 < options.lr < 1:
         parser.error("Learning rate must be between zero and one")
+    if options.anchor_epochs < 1 or options.anchor_weight < 0:
+        parser.error("Use a positive annealing duration and a nonnegative anchor weight")
+    if (options.mix or options.online) and not options.upgrade:
+        parser.error("Mixing and online updates require --upgrade")
+    if options.anchor and not (options.upgrade or options.advantage or stable):
+        parser.error("Anchoring requires --upgrade, --advantage or a stabilized objective")
+    if (options.advantage or options.decision_advantage) and (options.upgrade or options.score):
+        parser.error("Advantage objectives require training the original model")
     if options.score:
         if str(options.data) != "-" or options.resume or options.initialize:
             parser.error("--score expects - and an existing checkpoint")
@@ -334,4 +525,7 @@ if __name__ == "__main__":
         sys.exit()
     if options.output.exists() != options.resume:
         parser.error("Provide a new checkpoint path or use --resume with an existing checkpoint")
-    train(options)
+    if options.upgrade:
+        train_upgrade(options, sys.modules[__name__])
+    else:
+        train(options)

@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import type { readObservation } from './extension/protocol.mjs';
 import type { PolicyModel } from './model-catalog';
 
-type Pick = { job:string; index:number; name:string; hash:string; preview:string; generation:number };
+type Pick = { job:string; index:number; name:string; hash:string; preview:string; generation:number; previewName?:string };
 type State = ReturnType<typeof readObservation>;
 const read=(path:string)=>JSON.parse(readFileSync(path,'utf8'));
 const digest=(path:string)=>Bun.CryptoHasher.hash('sha256',readFileSync(path),'hex');
@@ -52,7 +52,6 @@ export function champion(root:string):Pick|undefined {
   return best;
 }
 
-
 type Rank=Pick & {kind:string; score:number; elo:number; ci:number[]; gapCI:number[]};
 function table(root:string){
   const file=join(root,'runs/cts2/Lock-Round01/ranking.json');
@@ -63,6 +62,53 @@ function table(root:string){
   const data=read(file) as {rows:Rank[];n:number;clear:boolean};
   const rows=data.rows.map(r=>({...r,preview:p2,generation:Number(/^S(\d+)/.exec(r.name)?.[1]??0)}));
   return {...data,rows};
+}
+
+// Guest Elo is anchored to the same frozen panel as the dashboard.
+export function eloLeader(root:string){
+  const panel=table(root);
+  const first=panel?.rows.find(r=>r.kind==='context');
+  if(!panel||!first)return;
+  const dir=join(root,'runs/cts2');
+  const anchor=digest(join(dir,'Lock-Round01/ranking.json'));
+  let top={...first,n:panel.n,previewName:'P2',guest:false};
+  const files=readdirSync(dir).sort();
+  for(const job of files.filter(n=>/^Elo-[\w-]+$/.test(n))){
+    try{
+      const path=join(dir,job),file=join(path,'elo.json');
+      if(!existsSync(file))continue;
+      const g=read(file);
+      if(g.anchor!==anchor||g.opponents!==panel.rows.length||job!=='Elo-'+g.name||
+         !Number.isFinite(g.elo)||g.elo<=top.elo||g.n!==g.seeds*g.opponents||g.seeds<32||
+         !Array.isArray(g.ci)||g.ci.length!==2||!g.ci.every(Number.isFinite))continue;
+      const end=read(join(path,'complete.json')),manifest=join(path,'manifest.json');
+      if(end.manifest!==digest(manifest)||end.complete!==g.seeds)continue;
+      const m=read(manifest),a=m.config.opponent;
+      if(m.sheets!=='CTS'||a.name!==g.name||a.hash!==g.hash||a.kind!=='context'||a.search||
+         a.temp!==0||a.previewTemp!==0||a.preview!=='P2'||m.frozen[g.name]?.hash!==g.hash)continue;
+      const preview=a.bring?.hash??p2,previewName=a.bring?.name??'P2';
+      if(!/^[\w-]+$/.test(previewName)||digest(join(dir,g.name,'model.pt'))!==g.hash||
+         digest(join(dir,previewName,'model.pt'))!==preview)continue;
+      // The adviser loads a completed arena arm, whereas Elo measures the guest as opponent.
+      for(const file of files.filter(n=>/^[\w-]+-config\.json$/.test(n)&&!n.startsWith('Elo-'))){
+        const id=file.slice(0,-12),run=join(dir,id);
+        if(!existsSync(join(run,'complete.json')))continue;
+        const cfg=read(join(dir,file));
+        const index=cfg.arms?.findIndex((r:any)=>r.name===a.name&&r.hash===a.hash&&
+          (r.bring?.hash??p2)===preview&&(r.bring?.name??'P2')===previewName&&
+          r.temp===a.temp&&r.previewTemp===a.previewTemp&&!r.search&&r.damage===a.damage&&
+          r.champions===a.champions&&r.benchUpdates===a.benchUpdates);
+        if(!(index>=0))continue;
+        const source=join(run,'manifest.json');
+        if(read(join(run,'complete.json')).manifest!==digest(source)||
+           JSON.stringify(read(source).config.arms[index])!==JSON.stringify(cfg.arms[index]))continue;
+        top={...top,name:g.name,job:id,index,hash:g.hash,preview,previewName,guest:true,
+          elo:g.elo,score:g.score,n:g.n,ci:g.ci,generation:0};
+        break;
+      }
+    }catch{continue}
+  }
+  return top;
 }
 
 function launch(root:string,python:string,pick:Pick){
@@ -104,39 +150,26 @@ export function autoCoach(run:string,python:string){
   const root=resolve(run,'../../..');
   if(!existsSync(join(root,'tools/cts2/advise.ts')))return;
   const packaged=Bun.env.CHAMPIONS_USE_PLAYER==='1'?read(join(root,'player/player.json')):undefined;
-  const ranking=packaged?{n:packaged.n,clear:packaged.clear,rows:[{...packaged.rating,job:'player',index:0,preview:packaged.preview,generation:0}] as Rank[]}:table(root);
-  const manual=new Map<string,Pick>(ranking?.rows.filter(a=>a.kind==='context').map(a=>['rank-'+a.name,a] as const));
-  const aliases:Record<string,string>={B:'cts',G37:'league',Nolelle4:'nolelle',Open:'openvgc'};
-  const confirmed=new Map<string,string>();
-  function models(policies:PolicyModel[]){
-    if(!ranking)return;
-    const choices=[];
-    for(const [i,r] of ranking.rows.entries()){
-      const id=r.kind==='context'?'rank-'+r.name:aliases[r.name]??r.name;
-      const legacy=policies.find(a=>a.id===id);
-      if(r.kind!=='context'){
-        if(!legacy)continue;
-        const key=legacy.path+'-'+legacy.stamp;
-        if(!confirmed.has(key))confirmed.set(key,digest(legacy.path));
-        if(confirmed.get(key)!==r.hash)continue;
-      }
-      const label=({B:'Block 3092',Open:'openVGCengine T1',Nolelle4:'Nolelle BC v4'} as Record<string,string>)[r.name]??r.name;
-      choices.push({id,label,generation:legacy?.generation??0,rank:packaged?.rank??i+1,elo:r.elo,score:r.score,ci:r.ci,n:ranking.n,tied:r.gapCI[0]<=0,clear:ranking.clear});
-    }
-    return choices;
+  let last=0,best:ReturnType<typeof eloLeader>,worker:ReturnType<typeof launch>|undefined;
+  function models(_policies:PolicyModel[]){
+    current();
+    if(!best)return;
+    const r=best;
+    return [{id:'rank-'+r.name,label:r.name,generation:r.generation,rank:1,elo:r.elo,score:r.score,
+      ci:r.ci,n:r.n,tied:true,clear:false,guest:r.guest}];
   }
-  let last=0,best:Pick|undefined,worker:ReturnType<typeof launch>|undefined;
   const rooms=new Map<string,{pick:Pick;time:number;turn:number;id:number;token:string}>();
   function current(){
-    if(Date.now()-last>30000){best=ranking?.rows.find(r=>r.kind==='context')??champion(root);last=Date.now()}
-    return best;
+    if(Date.now()-last>30000){best=packaged?{...packaged.rating,job:'player',index:0,preview:packaged.preview,
+      previewName:packaged.profile.preview,generation:0,n:packaged.n,guest:!!packaged.rating.guest}:eloLeader(root);last=Date.now()}
+    return best??champion(root);
   }
   let queue=Promise.resolve();
   function stop(){worker?.stop();worker=undefined}
   async function advise(s:State,signal:AbortSignal,selected?:string){
-    const key=s.source.room+'/'+s.side+'/'+(selected??'auto'),now=Date.now();
+    const key=s.source.room+'/'+s.side+'/'+'auto',now=Date.now();
     for(const [k,v] of rooms)if(now-v.time>10800000)rooms.delete(k);
-    const old=rooms.get(key),pick=old?.pick??(selected?manual.get(selected):current());
+    const old=rooms.get(key),pick=old?.pick??current();
     if(!pick)return;
     const id=s.cutoff.requestId!,turn=s.cutoff.turn,token=crypto.randomUUID();
     if(old&&(turn<old.turn||id<old.id))throw Error('Föråldrad begäran');
@@ -146,13 +179,13 @@ export function autoCoach(run:string,python:string){
       check();
       let timer:ReturnType<typeof setTimeout>|undefined;
       try{
-        if(worker?.pick.hash!==pick.hash){stop();worker=launch(root,python,pick)}
+        if(worker?.pick.hash!==pick.hash||worker.pick.preview!==pick.preview){stop();worker=launch(root,python,pick)}
         const protocol=await Promise.race([worker.decide(s),new Promise<never>((_,reject)=>{
           timer=setTimeout(()=>reject(Error('CTS timeout')),pick.job==='player'?45000:12000);
         })]);
         check();
         return {status:'complete',structuredPolicy:true,observedPolicy:true,cutoff:s.cutoff,
-          phase:s.request!.mode,policyLabel:(selected?'Vald':'Auto')+' · '+pick.name+' · P2 · '+(s.opponentSheet?'OTS':'CTS'),neuralGeneration:pick.generation,
+          phase:s.request!.mode,policyLabel:(selected?'Vald':'Auto')+' · '+pick.name+' · '+(pick.previewName??'P2')+' · '+(s.opponentSheet?'OTS':'CTS'),neuralGeneration:pick.generation,
           recommendation:{protocol,label:protocol}};
       }catch(e){stop();check();console.warn('CTS auto unavailable',String(e));return}
       finally{clearTimeout(timer)}

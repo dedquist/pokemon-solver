@@ -85,7 +85,7 @@ async function main(){
   verify();
   const [name,seedText,mode] = Bun.argv.slice(2);
   const seed = Number(seedText);
-  if(!Number.isSafeInteger(seed)||!name||!['campaign','smoke','extension','screen'].includes(mode)) throw Error('Expected plan name, seed and mode');
+  if(!Number.isSafeInteger(seed)||!name||!['campaign','smoke','extension','screen','long','eval'].includes(mode)) throw Error('Expected plan name, seed and mode');
   const tiny=mode==='smoke';
   const dir=runPath(name);
   mkdirSync(root,{recursive:true});
@@ -98,6 +98,8 @@ async function main(){
   const splits: Record<string,object>={};
   const config:[string,number,string,boolean?][] = tiny ?
     [['train',36,'train'],['validation',16,'validation'],['pilot',36,'pilot'],['dev',24,'dev'],['stress',8,'stress',true]] :
+    mode==='eval' ? [['dev',2048,'roll60-dev'],['replication',2048,'roll60-open']] :
+    mode==='long' ? [['dev',4096,'long-dev'],['confirm',4096,'long-confirm'],['train',21000,'train'],['trainB',21000,'train'],['trainC',21000,'train'],['trainD',21000,'train'],['trainE',21000,'train']] :
     mode==='screen' ? [['dev',3072,'new-dev'],['replication',1536,'new-screen-check']] :
     mode==='extension' ? [['train',20000,'train'],['validation',1200,'validation'],['dev',1200,'dev'],['confirm',4000,'confirm']] :
     [['pilot',2304,'pilot'],['train',15000,'train'],['replica',15000,'train'],
@@ -144,7 +146,7 @@ async function main(){
     const species = new Map<string,number>();
     let tries=0,stressDraws=0;
     while(pairs.length<count) {
-      if(++tries>count*100)throw Error('Too few eligible teams '+split);
+      if(++tries>count*(mode==='eval'?1000:mode==='long'?250:100))throw Error('Too few eligible teams '+split);
       const s=scramble(seed,tries,193481+i*137913);
       if(reg.seeds.has(s))continue;
       const rng=new PRNG(battleSeed(s));

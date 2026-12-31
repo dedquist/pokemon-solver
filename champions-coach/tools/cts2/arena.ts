@@ -194,7 +194,7 @@ try{
     const warm=readSplit('S2-smoke','dev').slice(0,2);
     const primed=await run(warm.map(p=>({...task(p),warm:true,single:true})));
     if(!primed.some(item=>item.games.every(g=>g[0].score!==null)))throw Error('No common warmup match');
-    while(attempted<count&&!existsSync(join(dir,'STOP'))){
+    while(attempted<count&&!existsSync(join(dir,'STOP'))&&!existsSync(join(dir,'PAUSE'))&&!existsSync(join('runs','training-queue','PAUSE'))){
       const offsetInRun=attempted;
       const batch=schedule.slice(offset+attempted,offset+Math.min(attempted+block,count));
       const rows=await run(batch.map((p,i)=>({...task(p),cycle:round?Math.floor((attempted+i)/round):undefined})));

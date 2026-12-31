@@ -104,15 +104,15 @@ const server = Bun.serve({ hostname, port, maxRequestBodySize: 2 * 1024 * 1024, 
   }
   if (request.method === 'GET' && url.pathname === '/models') {
     const pick = automatic?.current();
+    if(pick){
+      const top=automatic!.models([])?.[0];
+      return reply([{...top,id:'auto',label:'Auto · '+pick.name+' + '+(pick.previewName??'P2'),generation:0}]);
+    }
     const valueModel = officialTraining ? await currentValueModel() : undefined;
     const policies=structured && smogon ? availableModels() : [];
-    const ratings=automatic?.models(policies)??[];
-    const top=ratings.find(a=>a.id==='rank-'+pick?.name);
     return reply([
-      ...(pick ? [{...top,id:'auto',label:'Auto · '+pick.name+' + P2',generation:0}] : []),
-      ...ratings,
       ...(valueModel ? [{ id: 'value', label: 'Värdenät med sökning', generation: valueModel.generation }] : []),
-      ...policies.filter(p=>!ratings.some(r=>r.id===p.id)).map(({ id, label, generation }) => ({ id, label, generation })),
+      ...policies.map(({ id, label, generation }) => ({ id, label, generation })),
     ]);
   }
   if (request.method !== 'POST' || !['/recommend', '/inspect', '/training', '/match-result'].includes(url.pathname)) return new Response(null, { status: 404 });

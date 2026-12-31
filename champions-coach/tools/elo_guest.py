@@ -46,20 +46,28 @@ def run(name,bun):
     ref=torch.load(ROOT/'S27-Search/model.pt',map_location='cpu',weights_only=True)
     assert not ck.get('correction') and ck['vocabHash']==ref['vocabHash'] and ck['config']['history']==24
     candidate=dict(next(a for a in cfg['arms'] if a['name']=='S27-Search'),name=name,display=name,file=model.as_posix(),hash=code)
+    bring=read(model.parent/'manifest.json').get('eloPreview')
+    if bring:
+        if not re.fullmatch('P[a-zA-Z0-9_-]+',bring):raise ValueError('Invalid preview ID')
+        path=ROOT/bring/'model.pt'
+        digest=sha(path)
+        if digest!=read(path.parent/'complete.json')['hash']:raise ValueError('Invalid preview')
+        candidate['bring']=dict(name=bring,file=path.as_posix(),hash=digest)
     job='Elo-'+name
     lock='Lock-'+job
     path=ROOT/job
     conf=ROOT/(job+'-config.json')
     def call(script,*args):subprocess.run([bun,'run','tools/cts2/'+script+'.ts',*args],check=True)
     if not conf.exists():
+        plan=next(name for name in ('Rank13','Rank10','Rank09','Rank08','Rank05','Rank04','Rank03','Rank02','Rank01') if (ROOT/name/'schedule-index.json').exists())
         used=set()
         for f in ROOT.glob('*/manifest.json'):
             c=read(f).get('config') or {}
-            if c.get('plan')=='Rank01' and c.get('split')=='replication':
+            if isinstance(c,dict) and c.get('plan')==plan and c.get('split')=='replication':
                 used.update(range(c['offset'],c['offset']+c['count']))
-        total=len(read(ROOT/'Rank01/replication.json'))
+        total=len(read(ROOT/plan/'replication.json'))
         offset=next(i for i in range(0,total-63,64) if used.isdisjoint(range(i,i+64)))
-        test=dict(cfg,id=job,split='replication',offset=offset,count=64,opponent=candidate,contract=lock,
+        test=dict(cfg,id=job,plan=plan,split='replication',offset=offset,count=64,opponent=candidate,contract=lock,
                   primary=[0,1],purpose='Fixed Elo panel vs '+name)
         del test['roundSize']
         with conf.open('x',encoding='utf8') as fp:json.dump(test,fp)
