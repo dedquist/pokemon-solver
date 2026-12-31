@@ -11,7 +11,7 @@ const version='cts-locked-series/1';
 const digest=(data:unknown)=>Bun.CryptoHasher.hash('sha256',JSON.stringify(data),'hex');
 const cfgPath=(job:string)=>runPath(job)+'-config.json';
 const measures=['dev','replication','stress','rosters','confirm','reserve'];
-const supported=['S2-smoke','S2-01','S2-real','D14-01','S14-01','S17-01','S24-01','S27-testset','Rank01'];
+const supported=['S2-smoke','S2-01','S2-real','D14-01','S14-01','S17-01','S24-01','S27-testset','Rank01','Rank02','Rank03','Rank04','Rank05','Rank08','Rank09','Rank10','Rank11','Rank12','Train13','Rank13','Rank14','Long15','StablePanel01','PairPanel02','ReplyPanel04','ReplyPanel05','AnchorPanel06','OppPanel07','OppPanel08','RefreshPanel10','JointPanel12','JointPanel14','EqualPanel17','NormPanel18','NormPanel19','CenterPanel21','MixPanel22','FlowPanel24','FlowPanel29','ExternalPanel30','FlowPanel32','EndPanel41','RollPanel60','AdaptivePanel64','BeliefPanel66','DecayPanel68','RecentPanel70','NormPanel72','BalancePanel74','ClipPanel75','BatchPanel76','EpochPanel77','LambdaPanel78','PredictPanel81','MeanPanel83','ShufflePanel85','MomentPanel87','EntropyPanel89','EvidencePanel91','LeadPanel93','TwinPanel96','MiddlePanel98','BlendPanel100','MarathonPanel106','AdaptivePanel62','RestartPanel111','RepeatPanel112','PhasePanel113'];
 export function overlaps(a:Test,b:Test) {
   return a.plan===b.plan&&a.split===b.split&&a.offset<b.offset+b.count&&b.offset<a.offset+a.count;
 }

@@ -26,7 +26,7 @@ Startaren använder en separat miljö i `.runtime` och installerar Showdown unde
 
 ## Medföljande version
 
-S27-Search och P2 fick 1 100,4 lokal Elo (95 % KI 1 092,5–1 108,3) och 62,10 % matchpoäng i CTS med maxval från nätet. Serien omfattade 80 varianter och 202 240 slutförda matcher. Tvåan S25-Search fick 1 099,5. Skillnaden är statistiskt osäker. Namnet Search avser modellversionen. Den här mätningen gäller dragpolicyn utan trädsökning.
+Q4-CTS-P4 med P4-Queue nådde 1 129,8 lokal Elo (95 % KI 1 107,5–1 153,1) och 65,66 % matchpoäng på 5 120 spegelpar. Den mötte de 80 frysta varianterna på 64 spegelpar per motståndare. Gästmodellens Elo skattas med gruppens poängtal låsta. Den har högst uppmätt Elo bland de granskade egna spelarna. Det är ingen garanti för att den slår varje annan modell. Mätningen gäller CTS med maxval utan trädsökning. Den tidigare spelaren S27-Search med P2 fick 1 100,4 Elo i grundserien.
 
 Om motståndarens faktiska öppna lagblad finns före första turen används det vid lagval och drag. En delningsfråga eller ett eget lagblad aktiverar inte OTS. Detta är experimentellt. CTS-rankningen gäller inte OTS. Den separata OTS-piloten ersätter inte den medföljande spelaren.
 

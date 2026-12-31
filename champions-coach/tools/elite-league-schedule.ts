@@ -2,6 +2,7 @@ import { scramble } from './paired-match';
 
 export const exponents = ['exponent:1', 'exponent:4.8'] as const;
 export const improvement = 0.52;
+export const minimumWeakPairs = 256;
 export const screeningCadence = 5;
 
 export function shouldScreen(generation: number) {
@@ -41,12 +42,14 @@ export function trainingOpponent(id: number, latest: string, best: string, histo
 export type Tally = { tried: number; complete: number; points: number };
 export type Phase = 'legacy' | 'screen' | 'confirm' | 'benchmark';
 export type ArenaRow = { model: string; label: string; budget: number; tally: Tally };
+export type ConfirmationStop = { skippedPairs: number; bestPossibleLow: number; worstPossibleHigh: number };
 export type Arena = {
   phase: 'screen' | 'confirm';
   rows: ArenaRow[];
   version?: 3;
   benchmark?: ArenaRow;
-  reason?: 'milestone' | 'promising';
+  reason?: 'milestone' | 'promising' | 'replay-pretraining';
+  incumbentStop?: ConfirmationStop;
 };
 
 export const arenaStream: Record<Phase, number> = {
@@ -98,12 +101,26 @@ export function confirmationReason(generation: number, screen: ArenaRow[], appro
 }
 
 export function arenaInterval(tally: Tally, generation: number, references: number) {
-  // Promotion and stopping only look at the completed confirmation. Screen
-  // outcomes never enter its interval. Spend a separate error budget each generation.
+  // Screen outcomes never enter confirmation's interval. Spend a separate
+  // error budget each generation.
   const alpha = 0.05 / (references * generation * (generation + 1));
   const err = tally.tried ? Math.sqrt(Math.log(2 / alpha) / (2 * tally.tried)) : Infinity;
   return { score: tally.complete ? tally.points / tally.complete : null,
     low: tally.tried ? Math.max(0, tally.points / tally.tried - err) : 0,
     high: tally.tried ? Math.min(1, (tally.points + tally.tried - tally.complete) / tally.tried + err) : 1,
     ...tally };
+}
+
+export function confirmationStop({ tally, budget }: ArenaRow, generation: number, references: number): ConfirmationStop | undefined {
+  const skippedPairs = budget - tally.tried;
+  if (!tally.tried || skippedPairs <= 0) return;
+  // Keep the original denominator and the pairs already capped. Future pairs
+  // are complete wins for the best lower bound and complete losses for the
+  // worst upper bound.
+  const completed = { tried: budget, complete: tally.complete + skippedPairs, points: tally.points };
+  const worstPossibleHigh = arenaInterval(completed, generation, references).high;
+  const bestPossibleLow = arenaInterval({ ...completed, points: tally.points + skippedPairs }, generation, references).low;
+  if (bestPossibleLow <= improvement && (budget < minimumWeakPairs || worstPossibleHigh >= improvement)) {
+    return { skippedPairs, bestPossibleLow, worstPossibleHigh };
+  }
 }

@@ -86,7 +86,7 @@ function describeModel() {
     : row?.tied ? 'Ingen säker skillnad mot ettan.' : '';
   stats.textContent = row?.ci
     ? 'Lokal Elo · 95 % KI ' + row.ci.map(fmt).join('–') + ' · ' + (row.score*100).toFixed(2).replace('.', ',') + ' % matchpoäng\n'
-      + 'Alla mot alla · ' + fmt(row.n) + ' spegelpar · snitt 1 000\n' + message
+      + (row.guest?'Mot fryst grupp':'Alla mot alla') + ' · ' + fmt(row.n) + ' spegelpar\n' + message
     : 'Ej rankad i den lokala serien.';
 }
 
@@ -100,7 +100,7 @@ async function refreshModels() {
   if (signature === modelSignature) return;
   modelSignature = signature;
   catalog = models;
-  if (!selectedPolicy && models.some(m => m.id === 'auto')) selectedPolicy = 'auto';
+  if ((!selectedPolicy || models.length===1) && models.some(m => m.id === 'auto')) selectedPolicy = 'auto';
   policyModel.replaceChildren();
   if (!models.some(m => m.id === 'auto')) policyModel.add(new Option('Standard', ''));
   for (const m of models) {

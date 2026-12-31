@@ -1,7 +1,7 @@
 {
   "profile": {
-    "name": "S27-Search",
-    "preview": "P2",
+    "name": "Q4-CTS-P4",
+    "preview": "P4-Queue",
     "history": 24,
     "temperature": 0,
     "previewTemp": 0,
@@ -10,36 +10,34 @@
     "champions": true,
     "benchUpdates": true
   },
-  "model": "5c755c3d89e1b5388b50325c9e0904ad40fce403674884a5332b32d90b71ed06",
-  "preview": "d21c7a8cef6c29ff709a03e821749570b77880e018bdd5427015ef73cc03a94c",
+  "model": "be4d8b8dd1d4eb794e85b7487b534a5b13d0d60013e9769fd3c5acac528d8339",
+  "preview": "d0857180cbdb0966bd1d7df9eeca373aded558daee787caffa79b48dd635dbfe",
   "frozen": {
-    "S27-Search": {
+    "Q4-CTS-P4": {
       "path": "player/moves.pt",
       "kind": "context",
-      "hash": "5c755c3d89e1b5388b50325c9e0904ad40fce403674884a5332b32d90b71ed06"
+      "hash": "be4d8b8dd1d4eb794e85b7487b534a5b13d0d60013e9769fd3c5acac528d8339"
     },
-    "P2": {
+    "P4-Queue": {
       "path": "player/preview.pt",
       "kind": "preview",
-      "hash": "d21c7a8cef6c29ff709a03e821749570b77880e018bdd5427015ef73cc03a94c"
+      "hash": "d0857180cbdb0966bd1d7df9eeca373aded558daee787caffa79b48dd635dbfe"
     }
   },
   "rating": {
-    "name": "S27-Search",
+    "name": "Q4-CTS-P4",
     "kind": "context",
-    "score": 0.6210443037974683,
-    "elo": 1100.405269088247,
+    "score": 0.6566406250000001,
+    "elo": 1129.791592581114,
     "ci": [
-      1092.4624597358525,
-      1108.272102005589
+      1107.4953385364097,
+      1153.1274852845854
     ],
-    "gapCI": [
-      0.0,
-      0.0
-    ],
-    "hash": "5c755c3d89e1b5388b50325c9e0904ad40fce403674884a5332b32d90b71ed06"
+    "gapCI": null,
+    "guest": true,
+    "hash": "be4d8b8dd1d4eb794e85b7487b534a5b13d0d60013e9769fd3c5acac528d8339"
   },
-  "n": 2528,
+  "n": 5120,
   "rank": 1,
   "clear": false
 }

@@ -8,9 +8,10 @@ import { loadSmogonPriors, type SmogonSet } from '../src/smogon-priors';
 import { smogonTeamPool } from './league-team-pool';
 import { battleSeed, scramble } from './paired-match';
 import { priorityRows } from './priority-matches';
+import { nextReplayDataset } from './replay-intake';
 import type { Game, Job, MatchMode, Position } from './elite-match-worker';
-import { approvedArenaRows, arenaInterval, arenaRows, arenaStream, confirmationReason, historicalPool, improvement, progressBenchmark, screeningCadence, shouldScreen, trainingMatch, trainingOpponent,
-  type Arena, type ArenaRow, type Phase, type Tally } from './elite-league-schedule';
+import { approvedArenaRows, arenaInterval, arenaRows, arenaStream, confirmationReason, confirmationStop, historicalPool, improvement, minimumWeakPairs, progressBenchmark, screeningCadence, shouldScreen, trainingMatch, trainingOpponent,
+  type Arena, type ArenaRow, type ConfirmationStop, type Phase, type Tally } from './elite-league-schedule';
 
 type Evaluation = { logits: number[]; value: number };
 type Request = { position: Position; resolve: (evaluation: Evaluation) => void; reject: (error: unknown) => void };
@@ -97,9 +98,9 @@ export class Scorer {
   }
 }
 
-type Score = Pick<Scorer, 'score'>;
+type Score = Pick<Scorer, 'score'> & Partial<Pick<Scorer, 'evaluate'>>;
 
-async function withWorkers<T>(priors: SmogonSet[], count: number, run: (workers: Worker[]) => Promise<T>) {
+export async function withWorkers<T>(priors: SmogonSet[], count: number, run: (workers: Worker[]) => Promise<T>) {
   const workers: Worker[] = [];
   try {
     for (let index = 0; index < count; index++) {
@@ -115,6 +116,8 @@ async function withWorkers<T>(priors: SmogonSet[], count: number, run: (workers:
 
 const arenaSavePairs = 32;
 const arenaBlockPairs = 128;
+const arenaFinished = (rows: ArenaRow[], incumbentStop?: ConfirmationStop) =>
+  rows.every((row, i) => row.tally.tried >= row.budget || (i === 0 && row.label === 'incumbent' && Boolean(incumbentStop)));
 
 export async function playBlock(
   jobs: Job[], scorers: Map<string, Score>, workers: Worker[],
@@ -159,8 +162,11 @@ export async function playBlock(
         } else {
           const scorer = scorers.get(data.model!);
           if (!scorer || !data.position) throw new Error('Missing inference route');
-          const logits = await scorer.score(data.position);
-          if (!failed) worker.postMessage({ logits });
+          const evaluation = jobs[index]!.recordBehavior
+            ? await scorer.evaluate?.(data.position)
+            : { logits: await scorer.score(data.position) };
+          if (!evaluation) throw new Error('Missing behavior value scorer');
+          if (!failed) worker.postMessage(evaluation);
         }
       } catch (error) {
         abort(error);
@@ -194,6 +200,7 @@ async function main() {
     threads: { type: 'string', default: '2' }, 'inference-threads': { type: 'string', default: '1' }, batch: { type: 'string', default: '128' },
     device: { type: 'string', default: 'cuda' }, generations: { type: 'string' },
     'training-pairs': { type: 'string', default: '48' }, 'arena-pairs': { type: 'string', default: '64' },
+    'replay-data': { type: 'string' },
   } });
   const [directory, initial] = positionals;
   const workers = Number(values.workers), trainPairs = Number(values['training-pairs']), arenaPairs = Number(values['arena-pairs']);
@@ -205,6 +212,13 @@ async function main() {
     throw new Error('Usage: elite-league.ts RUN_DIR INITIAL.pt [--python PATH] [--workers N] [--generations N]');
   }
   const folder = resolve(directory!);
+  const replayData = values['replay-data'] ? resolve(values['replay-data']) : undefined;
+  const replayDigest = replayData ? Bun.CryptoHasher.hash('sha256', readFileSync(replayData), 'hex') : undefined;
+  if (replayData) {
+    const header = JSON.parse(readFileSync(replayData, 'utf8').split('\n', 1)[0]!);
+    if (header.source !== 'verified-showdown-replays/1' || header.schema !== eliteSchema ||
+        !(header.train?.matches >= 1 && header.validation?.matches >= 1)) throw new Error('Invalid verified replay dataset');
+  }
   const statePath = join(folder, 'state.json');
   const stop = join(folder, 'STOP');
   mkdirSync(folder, { recursive: true });
@@ -241,6 +255,38 @@ async function main() {
       const generation = state.generation;
       const candidate = join(folder, 'model-' + generation + '.pt');
       const dataset = join(folder, 'positions-' + generation + '.jsonl');
+      const replayPath = join(folder, 'replay-generation-' + generation + '.json');
+      type ReplayFit = { path: string; digest: string; base: string; generation: number; failed?: boolean };
+      let replay = existsSync(replayPath) ? read<ReplayFit>(replayPath) : undefined;
+      if (!replay && !existsSync(dataset) && !existsSync(candidate)) {
+        const queued = nextReplayDataset(folder, replayData && replayDigest ? { path: replayData, digest: replayDigest } : undefined);
+        if (queued) {
+          replay = { ...queued, base: state.best, generation };
+          save(replayPath, replay);
+        }
+      }
+      if (replay && !replay.failed && !existsSync(candidate)) {
+        if (existsSync(stop)) break;
+        try {
+          if (Bun.CryptoHasher.hash('sha256', readFileSync(replay.path), 'hex') !== replay.digest) throw new Error('Replay dataset changed');
+          log('replay-fit-start', { generation, dataset: replay.digest, epochs: 1, base: replay.base });
+          const fit = Bun.spawn([values.python!, 'tools/train-elite.py', replay.path, candidate, '--initialize', replay.base,
+            '--device', values.device!, '--cpu-threads', values.threads!, '--batch', values.batch!,
+            '--epochs', '1', '--lr', '0.00005', '--seed', String(84100 + generation)], { stdout: 'pipe', stderr: 'inherit' });
+          for await (const line of lines(fit.stdout)) {
+            const row = JSON.parse(line);
+            if (row.epoch) log('replay-fit-epoch', { ...row, generation, dataset: replay.digest });
+          }
+          if (await fit.exited !== 0 || !existsSync(candidate)) throw new Error('Replay fit failed');
+        } catch (error) {
+          if (existsSync(candidate)) throw error;
+          replay.failed = true;
+          save(replayPath, replay);
+          log('replay-fit-failed', { generation, message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      const replayGeneration = Boolean(replay && !replay.failed && existsSync(candidate));
+      if (replay) save(join(folder, 'replay-dataset-' + replay.digest + '.json'), replay);
       const archive = readdirSync(folder).flatMap(name => {
         const match = /^model-(\d+)\.pt$/.exec(name);
         const previous = match ? Number(match[1]) : 0;
@@ -266,7 +312,7 @@ async function main() {
           await Promise.all([...scorers.values()].map(scorer => scorer.close()));
         }
       };
-      if (!existsSync(dataset)) {
+      if (!replayGeneration && !existsSync(dataset)) {
         // Preserve the match count and opponent mix while drawing fresh teams for every game.
         const spawnJobs = Array.from({ length: trainPairs * 2 }, (_, id) => {
           const { slot, held, candidateSide } = trainingMatch(id, trainPairs);
@@ -310,13 +356,30 @@ async function main() {
         if (await child.exited !== 0) throw new Error('GPU fit failed');
       }
       log('checkpoint', { generation, candidate });
-      const playArena = async (rows: ArenaRow[], phase: Phase, persist: () => void) => {
-        if (existsSync(stop) || rows.every(row => row.tally.tried >= row.budget)) return;
+      const playArena = async (rows: ArenaRow[], phase: Phase, persist: () => void, confirmation?: Arena) => {
+        if (existsSync(stop)) return;
+        const incumbent = confirmation && rows[0]?.label === 'incumbent' ? rows[0] : undefined;
+        const stopIncumbent = () => {
+          if (!incumbent || !confirmation) return false;
+          if (confirmation.incumbentStop) return true;
+          const decision = confirmationStop(incumbent, generation, rows.length);
+          if (!decision) return false;
+          confirmation.incumbentStop = decision;
+          persist();
+          log('confirmation-stop', { generation, phase, reference: incumbent.label, budget: incumbent.budget,
+            tried: incumbent.tally.tried, reason: 'promotion-unreachable', incumbentStop: decision });
+          return true;
+        };
+        stopIncumbent();
+        if (arenaFinished(rows, confirmation?.incumbentStop)) return;
         await withScorers([candidate, ...rows.map(row => row.model)], scorers =>
           withWorkers(catalog.opponentSets, workers, async poolWorkers => {
-            for (const { model, label, budget, tally } of rows) {
+            for (const row of rows) {
+              const { model, label, budget, tally } = row;
               while (tally.tried < budget && !existsSync(stop)) {
-                const jobs = Array.from({ length: Math.min(arenaBlockPairs, budget - tally.tried) }, (_, offset) =>
+                if (row === incumbent && stopIncumbent()) break;
+                const blockSize = row === incumbent ? arenaSavePairs - tally.tried % arenaSavePairs : arenaBlockPairs;
+                const jobs = Array.from({ length: Math.min(blockSize, budget - tally.tried) }, (_, offset) =>
                   generate(tally.tried + offset, arenaStream[phase], [candidate, model], { train: false }, true, phase === 'benchmark' ? 0 : generation));
                 await playBlock(jobs, scorers, poolWorkers, {
                   stopped: () => existsSync(stop),
@@ -341,6 +404,7 @@ async function main() {
       let phase: Phase | 'training-only';
       let rows: ArenaRow[];
       let benchmark: ArenaRow | undefined;
+      let incumbentStop: ConfirmationStop | undefined;
       if (existsSync(legacyPath)) {
         // Keep the original tally, match stream and budget for an in-flight legacy arena.
         phase = 'legacy';
@@ -348,16 +412,21 @@ async function main() {
         const budget = arenaPairs + Math.floor(arenaPairs / 4) * (generation - 1);
         rows = arenaRows(state.best, arenaPairs).map((row, i) => ({ ...row, budget, tally: saved[i]! }));
         await playArena(rows, phase, () => save(legacyPath, rows.map(row => row.tally)));
-      } else if (!existsSync(path) && !shouldScreen(generation)) {
+      } else if (!existsSync(path) && !replayGeneration && !shouldScreen(generation)) {
         phase = 'training-only';
         rows = [];
       } else {
-        const arena: Arena = existsSync(path) ? read<Arena>(path) : {
+        const arena: Arena = existsSync(path) ? read<Arena>(path) : replayGeneration ? {
+          version: 3, phase: 'confirm', reason: 'replay-pretraining',
+          rows: approvedArenaRows(bootstrap, state.best, approved, generation, arenaPairs, 'confirm'),
+          benchmark: progressBenchmark(generation, arenaPairs),
+        } : {
           version: 3, phase: 'screen', rows: approvedArenaRows(bootstrap, state.best, approved, generation, arenaPairs, 'screen'),
         };
         if (!existsSync(path)) {
           save(path, arena);
-          log('screen-start', { generation, references: arena.rows.map(row => ({ reference: row.label, budget: row.budget })) });
+          log(arena.phase === 'confirm' ? 'confirmation-start' : 'screen-start', { generation, reason: arena.reason,
+            references: arena.rows.map(row => ({ reference: row.label, budget: row.budget })) });
         }
         if (arena.phase === 'screen') {
           await playArena(arena.rows, 'screen', () => save(path, arena));
@@ -375,33 +444,39 @@ async function main() {
               references: arena.rows.map(row => ({ reference: row.label, budget: row.budget })) });
           }
         }
-        if (arena.phase === 'confirm') await playArena(arena.rows, 'confirm', () => save(path, arena));
-        ({ phase, rows, benchmark } = arena);
-        if (benchmark && rows.every(row => row.tally.tried >= row.budget) && benchmark.tally.tried < benchmark.budget) {
+        if (arena.phase === 'confirm') {
+          const ordinary = !replayGeneration && arena.reason !== 'replay-pretraining';
+          await playArena(arena.rows, 'confirm', () => save(path, arena), ordinary ? arena : undefined);
+        }
+        ({ phase, rows, benchmark, incumbentStop } = arena);
+        if (benchmark && arenaFinished(rows, incumbentStop) && benchmark.tally.tried < benchmark.budget) {
           if (existsSync(stop)) break;
           log('benchmark-start', { generation, references: [{ reference: benchmark.label, budget: benchmark.budget }] });
           await playArena([benchmark], 'benchmark', () => save(path, arena));
           if (benchmark.tally.tried < benchmark.budget) break;
         }
       }
-      if (rows.some(row => row.tally.tried < row.budget)) break;
+      if (!arenaFinished(rows, incumbentStop)) break;
       const bounds = rows.map(row => arenaInterval(row.tally, generation, rows.length));
       const confirmed = phase === 'confirm' || phase === 'legacy';
-      const promoted = confirmed && bounds[0]!.low > improvement &&
+      const promoted = confirmed && !incumbentStop && bounds[0]!.low > improvement &&
         (phase === 'legacy' || bounds.slice(1).every(bound => bound.high >= 0.45));
       if (promoted) {
         state.best = candidate;
         state.approved.push(generation);
       }
-      if (confirmed) {
-        state.weak = !promoted && rows[0]!.budget >= 256 && bounds[0]!.high < improvement ? state.weak + 1 : 0;
+      if (confirmed && !replayGeneration) {
+        state.weak = !incumbentStop && !promoted && rows[0]!.budget >= minimumWeakPairs && bounds[0]!.high < improvement ? state.weak + 1 : 0;
       }
       state.plateau = state.weak >= 4;
-      state.latest = candidate;
+      const replayRejected = replayGeneration && bounds[0]!.high < 0.5;
+      if (!replayRejected) state.latest = candidate;
       state.generation++;
       save(statePath, state);
       log('generation-complete', { generation, phase, references: rows.map(row => row.label),
         promoted, plateau: state.plateau, next: state.generation, bounds,
+        ...(incumbentStop ? { incumbentStop } : {}),
+        ...(replayGeneration ? { source: 'verified-showdown-replays', replayAcceptedForSelfPlay: !replayRejected } : {}),
         benchmark: benchmark ? arenaInterval(benchmark.tally, generation, 1) : undefined });
     }
   } catch (error) {
